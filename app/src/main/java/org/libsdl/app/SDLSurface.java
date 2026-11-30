@@ -204,6 +204,10 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         int i = -1;
         float x,y,p;
 
+        // AnyPlay: remember where the player last touched, so the LMB / RMB
+        // overlay buttons can click at that spot.
+        com.anyplay.engine.JsBridge.rememberPointer(event.getX(), event.getY());
+
         /*
          * Prevent id to be -1, since it's used in SDL internal for synthetic events
          * Appears when using Android emulator, eg:
