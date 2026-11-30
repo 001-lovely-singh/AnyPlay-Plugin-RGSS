@@ -273,12 +273,28 @@ class GamepadLayoutStore(context: Context, gameKey: String) {
     }
 }
 
+/**
+ * Mouse buttons as "keys". They are NOT real Android key codes: they are
+ * private numbers far above every KeyEvent.KEYCODE_* value, so they can live
+ * in ControlSpec.keyCode (and in saved layouts) without clashing with a real
+ * key. VirtualGamepadOverlay recognizes them and turns them into real mouse
+ * events for the game instead of key events.
+ */
+object MouseKeys {
+    const val LEFT = 10001   // LMB
+    const val RIGHT = 10002  // RMB
+
+    fun isMouse(code: Int) = code == LEFT || code == RIGHT
+}
+
 /** Human-readable key names for the key picker in the edit dialog. */
 object KeyCatalog {
     data class Entry(val name: String, val keyCode: Int)
 
     val entries: List<Entry> by lazy {
         val list = mutableListOf<Entry>()
+        list += Entry("LMB", MouseKeys.LEFT)
+        list += Entry("RMB", MouseKeys.RIGHT)
         list += Entry("ENTER", KeyEvent.KEYCODE_ENTER)
         list += Entry("ESCAPE", KeyEvent.KEYCODE_ESCAPE)
         list += Entry("SPACE", KeyEvent.KEYCODE_SPACE)
