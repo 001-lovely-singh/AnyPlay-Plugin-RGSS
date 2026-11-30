@@ -3,7 +3,9 @@ package com.anyplay.engine
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.content.res.Resources
 import android.view.KeyEvent
+import android.view.MotionEvent
 import org.libsdl.app.SDLActivity
 
 /** Direction buttons used by the D-pad control. */
@@ -49,6 +51,45 @@ class JsBridge {
         if (wait == 0L) release.run() else handler.postDelayed(release, wait)
     }
 
+    // ---- LMB / RMB (virtual mouse buttons) -------------------------------
+
+    private var mouseMask = 0                              // Android BUTTON_* bits currently down
+    private val mouseDownAt = HashMap<Int, Long>()
+    private val pendingMouseUp = HashMap<Int, Runnable>()
+
+    private fun maskFor(button: Int) =
+        if (button == 2) MotionEvent.BUTTON_SECONDARY else MotionEvent.BUTTON_PRIMARY
+
+    /**
+     * Presses a mouse button for the game: [button] 0 = left (LMB), 2 = right (RMB).
+     * It is sent into SDL exactly like a real mouse (so Input.trigger?(Input::MOUSELEFT /
+     * MOUSERIGHT) and Input.mouse_x/y work), at the spot the player last touched
+     * on the game — or the screen center if nothing was touched yet.
+     */
+    fun sendMouseDown(button: Int) {
+        val bit = maskFor(button)
+        // A release of the same button still waiting out MIN_HOLD_MS: do it now.
+        pendingMouseUp.remove(bit)?.let { handler.removeCallbacks(it); it.run() }
+        mouseDownAt[bit] = SystemClock.uptimeMillis()
+        mouseMask = mouseMask or bit
+        SDLActivity.onNativeMouse(mouseMask, MotionEvent.ACTION_DOWN, pointerX, pointerY, false)
+    }
+
+    fun sendMouseUp(button: Int) {
+        val bit = maskFor(button)
+        val held = SystemClock.uptimeMillis() - (mouseDownAt.remove(bit) ?: 0L)
+        val wait = (MIN_HOLD_MS - held).coerceAtLeast(0L)
+        val release = Runnable {
+            pendingMouseUp.remove(bit)
+            mouseMask = mouseMask and bit.inv()
+            SDLActivity.onNativeMouse(mouseMask, MotionEvent.ACTION_UP, pointerX, pointerY, false)
+        }
+        if (wait == 0L) release.run() else {
+            pendingMouseUp[bit] = release
+            handler.postDelayed(release, wait)
+        }
+    }
+
     /** A quick press-and-release (used by the "tap the screen" layer). */
     fun tap(code: Int) {
         sendKeyDown(code)
@@ -57,5 +98,16 @@ class JsBridge {
 
     companion object {
         const val MIN_HOLD_MS = 70L
+
+        /** Where the player last touched the game surface (px). Starts at the screen center. */
+        @Volatile private var pointerX = Resources.getSystem().displayMetrics.widthPixels / 2f
+        @Volatile private var pointerY = Resources.getSystem().displayMetrics.heightPixels / 2f
+
+        /** Called from SDLSurface.onTouch for every touch on the game. */
+        @JvmStatic
+        fun rememberPointer(x: Float, y: Float) {
+            pointerX = x
+            pointerY = y
+        }
     }
 }
