@@ -66,13 +66,23 @@ class VirtualGamepadOverlay(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val gridStep = 10f * density
 
+    // LMB / RMB are "keys" with private codes (see MouseKeys); they become
+    // real mouse events for the game instead of key events.
     private val sink = object : KeySink {
         override fun keyDown(code: Int) {
-            jsBridge.sendKeyDown(code)
+            when (code) {
+                MouseKeys.LEFT -> jsBridge.sendMouseDown(0)
+                MouseKeys.RIGHT -> jsBridge.sendMouseDown(2)
+                else -> jsBridge.sendKeyDown(code)
+            }
         }
 
         override fun keyUp(code: Int) {
-            jsBridge.sendKeyUp(code)
+            when (code) {
+                MouseKeys.LEFT -> jsBridge.sendMouseUp(0)
+                MouseKeys.RIGHT -> jsBridge.sendMouseUp(2)
+                else -> jsBridge.sendKeyUp(code)
+            }
         }
     }
 
