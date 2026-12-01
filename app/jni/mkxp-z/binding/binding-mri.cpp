@@ -2886,25 +2886,33 @@ module AnyPlayCheats
     end
 
     def toggle(name, enable)
+      unless enable
+        @on.delete(name)
+        (toggle_off(name) rescue nil)
+        return ""
+      end
+      if engine == :unknown
+        @on.delete(name)
+        return "The game isn't ready yet, or it has no standard RPG Maker / Pokemon Essentials scripts."
+      end
+      if name == 'fastText' && engine == :xp
+        @on.delete(name)
+        return "RPG Maker XP already shows text instantly."
+      end
       unless toggle_supported?(name)
         @on.delete(name)
         return "#{NOPE}"
       end
-      if enable
-        @on[name] = true
-        @item_snap = nil if name == 'items'
-      else
-        @on.delete(name)
-        toggle_off(name)
-      end
+      @on[name] = true
+      @item_snap = nil if name == 'items'
       ""
     end
 
     def toggle_supported?(name)
       case name
       when 'tp'                         then engine == :ace
-      when 'fastText'                   then ess?
-      when 'oneHit', 'invincible', 'crit', 'escape', 'freeSkill' then ess?
+      when 'fastText'                   then ess? || engine == :ace || engine == :vx
+      when 'oneHit', 'invincible', 'crit', 'escape', 'freeSkill' then ess? || rpgm?
       when 'hpmp', 'gold', 'status', 'items', 'noclip', 'noEncounter', 'speed'
         ess? || rpgm?
       else false
@@ -2916,6 +2924,18 @@ module AnyPlayCheats
       when 'noclip'
         $game_player.through = false if $game_player && @through_forced
         @through_forced = false
+      when 'noEncounter'
+        if @enc_forced
+          gs = $game_system
+          gs.encounter_disabled = false if gs && gs.respond_to?(:encounter_disabled=)
+          @enc_forced = false
+        end
+        # the cheat keeps the step counter huge; give the game a normal one again
+        if $game_player && $game_player.respond_to?(:make_encounter_count, true)
+          $game_player.__send__(:make_encounter_count)
+        end
+      when 'freeSkill'
+        free_skills(false)
       when 'fastText'
         if @old_textspeed && defined?($PokemonSystem) && $PokemonSystem
           $PokemonSystem.textspeed = @old_textspeed
@@ -3019,27 +3039,40 @@ module AnyPlayCheats
     def set_stat(name, n)
       ac = actors
       return "Your party is empty." if ac.empty?
+      if engine == :xp && (name == 'def' || name == 'mdf')
+        # RPG Maker XP has no bonus slot for these two, so the value is kept by the cheat.
+        @stat_over ||= {}
+        @stat_over[name] = n
+        return "#{name == 'def' ? 'Defense' : 'Magic defense'} set to #{n} (kept until you close the game)"
+      end
       done = false
       ac.each do |a|
         if engine == :ace
           id = { 'atk' => 2, 'def' => 3, 'mat' => 4, 'mdf' => 5, 'agi' => 6, 'luk' => 7 }[name]
+          next unless id
           a.add_param(id, n - a.param(id))
           done = true
         elsif engine == :vx
-          k = { 'atk' => :atk, 'def' => :def, 'mat' => :spi, 'agi' => :agi }[name]
+          k = { 'atk' => :atk, 'def' => :def, 'mat' => :spi, 'mdf' => :spi, 'agi' => :agi }[name]
           next unless k
-          cur = a.send(k)
-          a.send("#{k}_plus=", a.send("#{k}_plus") + (n - cur))
+          plus_stat(a, k, n)
           done = true
         else
           k = { 'atk' => :str, 'mat' => :int, 'agi' => :agi, 'luk' => :dex }[name]
           next unless k
-          cur = a.send(k)
-          a.send("#{k}_plus=", a.send("#{k}_plus") + (n - cur))
+          plus_stat(a, k, n)
           done = true
         end
       end
       done ? "Stat set to #{n} for the whole party" : NOPE
+    end
+
+    # Adds the difference to the actor's own "bonus" counter (@atk_plus, @str_plus ...),
+    # which every RPG Maker version has, instead of relying on setter methods.
+    def plus_stat(a, k, n)
+      iv = "@#{k}_plus".to_sym
+      cur = a.__send__(k)
+      a.instance_variable_set(iv, a.instance_variable_get(iv).to_i + (n - cur))
     end
 
     # -------------------------------------------------------------- items
@@ -3261,6 +3294,251 @@ module AnyPlayCheats
       end
     end
 
+    # ------------------------------------------------ RPG Maker battle cheats
+    # State 1 is "knocked out" in every RPG Maker version.
+    def death_state?(sid)
+      return true if sid == 1
+      st = $data_states && $data_states[sid]
+      (st && st.respond_to?(:zero_hp) && st.zero_hp) ? true : false
+    rescue Exception
+      false
+    end
+
+    # Set Defense / Magic Defense in RPG Maker XP (see set_stat).
+    def stat_override(name)
+      @stat_over ? @stat_over[name] : nil
+    end
+
+    # Free skill cost: every skill's MP / SP / TP cost is set to 0 while the cheat is on
+    # and put back when it is switched off. Works the same in XP, VX and Ace.
+    def free_skills(on)
+      tbl = $data_skills
+      if on
+        return unless tbl
+        return if @free_tbl.equal?(tbl)
+        @free_orig = {}
+        @free_tbl = tbl
+        (1...tbl.size).each do |i|
+          sk = tbl[i]
+          next unless sk
+          v = {}
+          [:mp_cost, :sp_cost, :tp_cost].each do |m|
+            next unless sk.respond_to?(m) && sk.respond_to?("#{m}=")
+            v[m] = sk.__send__(m)
+            sk.__send__("#{m}=", 0)
+          end
+          @free_orig[i] = v
+        end
+      else
+        if @free_tbl && @free_orig
+          @free_orig.each do |i, v|
+            sk = @free_tbl[i]
+            next unless sk
+            v.each { |m, val| sk.__send__("#{m}=", val) }
+          end
+        end
+        @free_tbl = nil
+        @free_orig = nil
+      end
+    rescue Exception
+    end
+
+    # RPG Maker XP: after the game worked out an attack / skill on an enemy, make it a
+    # critical hit and / or a one-hit kill when those cheats are on.
+    def xp_boost(target, attacker, can_crit)
+      return unless attacker.is_a?(Game_Actor) && target.is_a?(Game_Enemy)
+      d = target.damage
+      return unless d.is_a?(Numeric) && d > 0
+      if can_crit && on?('crit') && !target.critical
+        target.hp -= d
+        d *= 2
+        target.damage = d
+        target.critical = true
+      end
+      if on?('oneHit') && target.hp > 0
+        target.damage = target.hp
+        target.hp = 0
+      end
+    rescue Exception
+    end
+
+    def hook_try(name)
+      yield
+    rescue Exception => e
+      (AnyPlayLog.error("cheat hook #{name}: #{e.class}: #{e.message.to_s[0, 160]}") rescue nil)
+    end
+
+    def install_rpgm_hooks
+      return unless defined?(Game_Battler) && defined?(Game_Actor)
+
+      # Invincibility, part 1: the party's HP can never go down.
+      hook_try('invincible-hp') do
+        owner = Game_Actor.instance_method(:hp=).owner
+        owner.class_eval do
+          alias_method :__ap_hp_set, :hp=
+          def hp=(v)
+            if AnyPlayCheats.on?('invincible') && self.is_a?(Game_Actor) && v.is_a?(Numeric) &&
+               @hp.is_a?(Numeric) && @hp > 0 && v < @hp
+              v = @hp
+            end
+            __ap_hp_set(v)
+          end
+        end
+      end
+
+      # Invincibility, part 2: instant-death effects can't knock the party out.
+      hook_try('invincible-state') do
+        owner = Game_Actor.instance_method(:add_state).owner
+        owner.class_eval do
+          alias_method :__ap_add_state, :add_state
+          def add_state(state_id, *rest)
+            if AnyPlayCheats.on?('invincible') && self.is_a?(Game_Actor) &&
+               @hp.is_a?(Numeric) && @hp > 0 && AnyPlayCheats.death_state?(state_id)
+              return nil
+            end
+            __ap_add_state(state_id, *rest)
+          end
+        end
+      end
+
+      # One-hit kill (VX / Ace): whatever the party deals to an enemy is at least its HP.
+      hook_try('oneHit') do
+        if defined?(Game_Enemy) && Game_Battler.method_defined?(:execute_damage)
+          Game_Battler.class_eval do
+            alias_method :__ap_exec_dmg, :execute_damage
+            def execute_damage(user)
+              if AnyPlayCheats.on?('oneHit') && self.is_a?(Game_Enemy) && user.is_a?(Game_Actor)
+                if @result && @result.respond_to?(:hp_damage=)
+                  @result.hp_damage = [@result.hp_damage, self.hp].max if @result.hp_damage > 0
+                elsif @hp_damage.is_a?(Numeric) && @hp_damage > 0
+                  @hp_damage = [@hp_damage, self.hp].max
+                end
+              end
+              __ap_exec_dmg(user)
+            end
+          end
+        end
+      end
+
+      # Always critical hit (Ace: item_cri, VX: the actor's critical chance).
+      hook_try('crit') do
+        if Game_Battler.method_defined?(:item_cri)
+          Game_Battler.class_eval do
+            alias_method :__ap_item_cri, :item_cri
+            def item_cri(user, item)
+              r = __ap_item_cri(user, item)
+              if AnyPlayCheats.on?('crit') && user.is_a?(Game_Actor) &&
+                 item.respond_to?(:damage) && item.damage.respond_to?(:critical) && item.damage.critical
+                return 1.0
+              end
+              r
+            end
+          end
+        elsif Game_Actor.method_defined?(:cri)
+          Game_Actor.class_eval do
+            alias_method :__ap_cri, :cri
+            def cri
+              return 100 if AnyPlayCheats.on?('crit')
+              __ap_cri
+            end
+          end
+        end
+      end
+
+      # RPG Maker XP: critical / one-hit kill / Defense / Magic Defense.
+      hook_try('xp') do
+        if engine == :xp && defined?(Game_Enemy)
+          if Game_Battler.method_defined?(:attack_effect)
+            Game_Battler.class_eval do
+              alias_method :__ap_atk_eff, :attack_effect
+              def attack_effect(attacker)
+                r = __ap_atk_eff(attacker)
+                AnyPlayCheats.xp_boost(self, attacker, true)
+                r
+              end
+            end
+          end
+          if Game_Battler.method_defined?(:skill_effect)
+            Game_Battler.class_eval do
+              alias_method :__ap_skl_eff, :skill_effect
+              def skill_effect(user, skill)
+                r = __ap_skl_eff(user, skill)
+                AnyPlayCheats.xp_boost(self, user, false)
+                r
+              end
+            end
+          end
+          [[:base_pdef, 'def', :__ap_base_pdef], [:base_mdef, 'mdf', :__ap_base_mdef]].each do |meth, key, al|
+            next unless Game_Actor.method_defined?(meth)
+            Game_Actor.class_eval do
+              alias_method al, meth
+              define_method(meth) do |*a|
+                v = AnyPlayCheats.stat_override(key)
+                v ? v : __send__(al, *a)
+              end
+            end
+          end
+        end
+      end
+
+      # Escape always works (when the battle allows escaping at all).
+      hook_try('escape') do
+        if defined?(BattleManager) && BattleManager.respond_to?(:process_escape)
+          class << BattleManager
+            alias_method :__ap_process_escape, :process_escape
+            def process_escape
+              @escape_ratio = 99.0 if AnyPlayCheats.on?('escape') && (can_escape? rescue true)
+              __ap_process_escape
+            end
+          end
+        elsif defined?(Scene_Battle)
+          esc = (engine == :vx) ? :process_escape : :update_phase2_escape
+          if Scene_Battle.method_defined?(esc) || Scene_Battle.private_method_defined?(esc)
+            Scene_Battle.class_eval do
+              alias_method :__ap_rand, :rand
+              alias_method :__ap_escape, esc
+              define_method(esc) do |*a|
+                @__ap_esc_cheat = AnyPlayCheats.on?('escape')
+                begin
+                  __ap_escape(*a)
+                ensure
+                  @__ap_esc_cheat = false
+                end
+              end
+              def rand(*a)
+                return -1_000_000 if @__ap_esc_cheat && a.size == 1 && a[0] == 100
+                __ap_rand(*a)
+              end
+            end
+          end
+        end
+      end
+
+      # Fast text speed (Ace: no waiting between letters, VX: draw the whole page at once).
+      hook_try('fastText') do
+        if defined?(Window_Message)
+          if Window_Message.method_defined?(:wait_for_one_character) ||
+             Window_Message.private_method_defined?(:wait_for_one_character)
+            Window_Message.class_eval do
+              alias_method :__ap_wait1, :wait_for_one_character
+              def wait_for_one_character(*a)
+                return if AnyPlayCheats.on?('fastText')
+                __ap_wait1(*a)
+              end
+            end
+          elsif engine == :vx && Window_Message.method_defined?(:update)
+            Window_Message.class_eval do
+              alias_method :__ap_wm_update, :update
+              def update(*a)
+                @show_fast = true if AnyPlayCheats.on?('fastText')
+                __ap_wm_update(*a)
+              end
+            end
+          end
+        end
+      end
+    end
+
     # ---------------------------------------------------------- per frame
     def frame
       return if @errors > 30
@@ -3352,41 +3630,73 @@ module AnyPlayCheats
 
     def apply_rpgm
       return unless $game_party
-      if on?('hpmp') || on?('tp') || on?('status')
-        actors.each do |a|
-          if on?('hpmp')
-            a.hp = maxhp_of(a)
+      guard('hpmp') do
+        if on?('hpmp')
+          actors.each do |a|
+            mhp = maxhp_of(a)
+            a.hp = mhp if a.hp != mhp
             mp = maxmp_of(a)
-            if a.respond_to?(:mp=) then a.mp = mp
-            elsif a.respond_to?(:sp=) then a.sp = mp end
-          end
-          a.tp = a.max_tp if on?('tp') && a.respond_to?(:tp=) && a.respond_to?(:max_tp)
-          if on?('status')
-            if a.respond_to?(:clear_states)
-              a.clear_states
-            elsif a.respond_to?(:remove_state) && a.respond_to?(:states)
-              a.states.dup.each { |s| a.remove_state(s.respond_to?(:id) ? s.id : s) }
+            if a.respond_to?(:mp=)
+              a.mp = mp if a.mp != mp
+            elsif a.respond_to?(:sp=)
+              a.sp = mp if a.sp != mp
             end
           end
         end
       end
-      if on?('gold')
-        g = $game_party.instance_variable_get(:@gold).to_i
-        $game_party.instance_variable_set(:@gold, 99_999_999) if g < 99_999_999
+      guard('tp') do
+        if on?('tp')
+          actors.each do |a|
+            a.tp = a.max_tp if a.respond_to?(:tp=) && a.respond_to?(:max_tp)
+          end
+        end
       end
-      keep_items if on?('items')
+      guard('status') do
+        if on?('status')
+          actors.each do |a|
+            next if a.respond_to?(:dead?) && a.dead?
+            if a.respond_to?(:clear_states)
+              a.clear_states
+            elsif a.respond_to?(:remove_state) && a.respond_to?(:states)
+              a.states.dup.each do |st|
+                sid = st.respond_to?(:id) ? st.id : st
+                a.remove_state(sid) unless death_state?(sid)
+              end
+            end
+          end
+        end
+      end
+      guard('gold') do
+        if on?('gold')
+          g = $game_party.instance_variable_get(:@gold).to_i
+          $game_party.instance_variable_set(:@gold, 99_999_999) if g < 99_999_999
+        end
+      end
+      guard('items') { keep_items if on?('items') }
+      guard('freeSkill') { free_skills(true) if on?('freeSkill') }
       common_map_cheats
     end
 
     def common_map_cheats
-      if on?('noclip') && $game_player
-        $game_player.through = true
-        @through_forced = true
+      guard('noclip') do
+        if on?('noclip') && $game_player
+          $game_player.through = true
+          @through_forced = true
+        end
       end
-      if on?('noEncounter')
-        $game_system.encounter_disabled = true if $game_system && $game_system.respond_to?(:encounter_disabled=)
-        if $game_player && $game_player.instance_variable_defined?(:@encounter_count)
-          $game_player.instance_variable_set(:@encounter_count, 99_999)
+      guard('noEncounter') do
+        if on?('noEncounter')
+          if ess?
+            gs = $game_system
+            if gs && gs.respond_to?(:encounter_disabled=)
+              gs.encounter_disabled = true
+              @enc_forced = true
+            end
+          end
+          gp = $game_player
+          if gp && gp.instance_variable_defined?(:@encounter_count)
+            gp.instance_variable_set(:@encounter_count, 99_999)
+          end
         end
       end
     end
@@ -3456,6 +3766,8 @@ module AnyPlayCheats
         end
       end
 
+      install_rpgm_hooks if rpgm?
+
       return unless engine == :essentials
 
       # No random battles: Essentials v19+ asks encounter_triggered?, v17 asks
@@ -3467,6 +3779,13 @@ module AnyPlayCheats
             def encounter_triggered?(enc_type, repel_active = false, triggered_by_step = true)
               return false if triggered_by_step && AnyPlayCheats.on?('noEncounter')
               __ap_cheat_enc(enc_type, repel_active, triggered_by_step)
+            end
+          end
+          if method_defined?(:pbCanEncounter?)
+            alias_method :__ap_cheat_canenc, :pbCanEncounter?
+            def pbCanEncounter?(*a)
+              return false if AnyPlayCheats.on?('noEncounter')
+              __ap_cheat_canenc(*a)
             end
           end
         end
