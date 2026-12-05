@@ -2472,7 +2472,7 @@ module AnyPlayTouch
     # call stack of the code that called Graphics.update). Only the first taps.
     def diag_not_free
       @diag = (@diag || 0) + 1
-      return if @diag > 4
+      return if @diag > 40
       why = []
       why << "scene_not_map" unless scene_is_map?
       why << "msgwin" if ($game_temp.message_window_showing rescue false)
@@ -3985,7 +3985,7 @@ module AnyPlayPerf
         sleep 0.04
         begin
           bt = main.backtrace(0, 14)
-          l = bt && bt.find { |x| x =~ /\ASection\d|\A\d{3}:/ }
+          l = bt && bt.find { |x| x =~ /\ASection\d|\A\d{3}:|\A\[/ }
           @samples[AnyPlayLog.label(l)] += 1 if l && @samples.size < 400
         rescue Exception
         end
