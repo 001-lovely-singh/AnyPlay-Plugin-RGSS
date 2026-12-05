@@ -128,6 +128,7 @@ void CUSLBindingInit();
 void httpBindingInit();
 
 RB_METHOD(mkxpDelta);
+RB_METHOD(mkxpUptime);
 RB_METHOD(mriPrint);
 RB_METHOD(mriP);
 RB_METHOD(mkxpDataDirectory);
@@ -241,7 +242,7 @@ static void mriBindingInit()
 	VALUE mod = rb_define_module("System");
 
 	_rb_define_module_function(mod, "delta", mkxpDelta);
-	_rb_define_module_function(mod, "uptime", mkxpDelta);
+	_rb_define_module_function(mod, "uptime", mkxpUptime);
 	_rb_define_module_function(mod, "data_directory", mkxpDataDirectory);
 	_rb_define_module_function(mod, "set_window_title", mkxpSetTitle);
 	_rb_define_module_function(mod, "window_title", mkxpGetTitle);
@@ -348,7 +349,16 @@ RB_METHOD(mriP) {
 RB_METHOD(mkxpDelta) {
     RB_UNUSED_PARAM;
     
-    return ULL2NUM(shState->runTime());
+    return rb_float_new(shState->graphics().getDelta() / 1000000.0);
+}
+
+/* AnyPlay: Essentials 20/21 expect System.uptime as Float SECONDS since start
+   (it was returning integer microseconds, which made every "delta_t > 0.25"
+   check in Game_Character#update fail, so nothing could move or jump). */
+RB_METHOD(mkxpUptime) {
+    RB_UNUSED_PARAM;
+    
+    return rb_float_new(shState->runTime() / 1000000.0);
 }
 
 RB_METHOD(mkxpDataDirectory) {
@@ -2513,6 +2523,12 @@ module AnyPlayTouch
       r = ch.instance_variable_get(:@move_route)
       i = ch.instance_variable_get(:@move_route_index)
       c = r && r.list[i]
+      begin
+        iv = ch.instance_variables.select { |n| n.to_s =~ /jump|timer|move_start|move_frac|move_dist|speed|stop|wait|freq|anim/i }.map { |n| "#{n}=#{ch.instance_variable_get(n).inspect[0, 24]}" }
+        AnyPlayLog.write("    #{label}: ivars #{iv.join(' ')}")
+        AnyPlayLog.write("    time: uptime=#{(System.uptime rescue 'x').inspect} sysdelta=#{(System.delta rescue 'x').inspect} gdelta=#{(Graphics.delta rescue 'x').inspect} gdelta_s=#{(Graphics.delta_s rescue 'x').inspect} fps=#{(Graphics.frame_rate rescue '?')}")
+      rescue Exception
+      end
       d = ch.direction
       dx = { 2 => 0, 4 => -1, 6 => 1, 8 => 0 }[d].to_i
       dy = { 2 => 1, 4 => 0, 6 => 0, 8 => -1 }[d].to_i
