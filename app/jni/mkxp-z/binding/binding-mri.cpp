@@ -39,6 +39,7 @@
 #include "legacy-ruby.h"
 #include "runtime-tuning.h"
 #include "ruby187-source-normalizer.h"
+#include "wfcrypt.h"
 
 #include "sharedstate.h"
 #include "eventthread.h"
@@ -129,6 +130,7 @@ void httpBindingInit();
 
 RB_METHOD(mkxpDelta);
 RB_METHOD(mkxpUptime);
+RB_METHOD(anyplayWfCrypt);
 RB_METHOD(mriPrint);
 RB_METHOD(mriP);
 RB_METHOD(mkxpDataDirectory);
@@ -251,6 +253,10 @@ static void mriBindingInit()
 	_rb_define_module_function(mod, "puts", mkxpPuts);
 	_rb_define_module_function(mod, "desensitize", mkxpDesensitize);
 	anyplayZipfsBind(mod);
+	{
+		VALUE apNative = rb_define_module("AnyPlayNative");
+		_rb_define_module_function(apNative, "wf_crypt", anyplayWfCrypt);
+	}
 
 	_rb_define_module_function(mod, "platform", mkxpPlatform);
 	_rb_define_module_function(mod, "is_windows?", mkxpIsWindowsHost);
@@ -359,6 +365,31 @@ RB_METHOD(mkxpUptime) {
     RB_UNUSED_PARAM;
     
     return rb_float_new(shState->runTime() / 1000000.0);
+}
+
+/* AnyPlay: stand-in for WF-RGSS "wfcrypt.dll" (Windows only). Called from the
+   Win32API shim below as AnyPlayNative.wf_crypt(mode, str, nb, nk, iv, key, len);
+   mode 0 = encrypt, 1 = decrypt; works in place on str, returns 1 on success, 0 on failure. */
+RB_METHOD(anyplayWfCrypt) {
+    RB_UNUSED_PARAM;
+    if (argc != 7) return INT2FIX(0);
+    VALUE str = argv[1], iv = argv[4], key = argv[5];
+    if (TYPE(str) != T_STRING || TYPE(iv) != T_STRING || TYPE(key) != T_STRING) return INT2FIX(0);
+    int mode = NUM2INT(argv[0]);
+    int nb = NUM2INT(argv[2]);
+    int nk = NUM2INT(argv[3]);
+    long len = NUM2LONG(argv[6]);
+    if (nb < 4 || nb > 8 || nk < 4 || nk > 8) return INT2FIX(0);
+    if (len < 0 || len > RSTRING_LEN(str)) return INT2FIX(0);
+    if (RSTRING_LEN(iv) < nb * 4 || RSTRING_LEN(key) < nk * 4) return INT2FIX(0);
+    uint8_t ivbuf[32], keybuf[32];
+    memcpy(ivbuf, RSTRING_PTR(iv), nb * 4);
+    memcpy(keybuf, RSTRING_PTR(key), nk * 4);
+    rb_str_modify(str);
+    uint8_t *p = (uint8_t *)RSTRING_PTR(str);
+    bool ok = mode == 0 ? apwf::cbc_encrypt(p, (size_t)len, nb, nk, ivbuf, keybuf)
+                        : apwf::cbc_decrypt(p, (size_t)len, nb, nk, ivbuf, keybuf);
+    return INT2FIX(ok ? 1 : 0);
 }
 
 RB_METHOD(mkxpDataDirectory) {
@@ -1492,6 +1523,33 @@ begin
           o.extend(AnyPlayWin::Shim)
         end
         o
+      end
+    end
+  end
+rescue Exception
+end
+
+# WF-RGSS games (White-Flute) decrypt their data through the Windows DLL "wfcrypt.dll".
+# Win32API.new("wfcrypt", "encrypt"/"decrypt", ...) is answered by a built-in
+# Rijndael (CBC) implementation. Only these two exact lookups are touched;
+# every other Win32API call (and every game that does not use wfcrypt) is unchanged.
+begin
+  if defined?(Win32API) && Win32API.is_a?(Class) && defined?(AnyPlayNative)
+    class AnyPlayWFCrypt
+      def initialize(fn)
+        @mode = (fn.to_s.downcase == "encrypt") ? 0 : 1
+      end
+      def call(*a)
+        AnyPlayNative.wf_crypt(@mode, *a)
+      end
+    end
+    class << Win32API
+      alias_method :__anyplay_new_wf, :new
+      def new(lib, fn, *rest)
+        if lib.to_s =~ /\Awfcrypt(\.dll)?\z/i && fn.to_s =~ /\A(en|de)crypt\z/i
+          return AnyPlayWFCrypt.new(fn)
+        end
+        __anyplay_new_wf(lib, fn, *rest)
       end
     end
   end
@@ -4312,7 +4370,36 @@ module AnyPlayPerf
     end
   rescue Exception
   end
+  # Hang watchdog: if no Graphics.update happens for 4 s (also before the very
+  # first frame), write where the main thread is stuck.
+  def self.start_watchdog
+    return if @wd
+    main = Thread.current
+    @wd = Thread.new do
+      last = -1
+      same = 0
+      loop do
+        sleep 2
+        begin
+          b = @beat.to_i
+          if b == last
+            same += 1
+            if same == 2 || same == 5 || same == 15
+              bt = (main.backtrace(0, 25) || []).map { |l| AnyPlayLog.label(l) }.join("\n      from ")
+              AnyPlayLog.menu("watchdog: no frame for #{same * 2}s (frames so far #{b}) main thread at: " + bt)
+            end
+          else
+            same = 0
+            last = b
+          end
+        rescue Exception
+        end
+      end
+    end
+  rescue Exception
+  end
   def self.run(orig)
+    @beat = (@beat || 0) + 1
     t1 = now
     @t0 ||= t1
     script_ms = @last_end ? ((t1 - @last_end) * 1000).to_i : 0
@@ -4339,6 +4426,7 @@ module AnyPlayPerf
     r
   end
 end
+AnyPlayPerf.start_watchdog
 class << Graphics
   alias_method :__anyplay_update, :update
   def update(*a)
