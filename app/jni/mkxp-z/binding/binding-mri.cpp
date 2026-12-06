@@ -1588,6 +1588,13 @@ begin
         hx = lambda { |x, n| (x.to_s.byteslice(0, n).unpack("H*")[0] rescue "?") }
         before = hx.call(a[0], 16)
         r = AnyPlayNative.wf_crypt(@mode, *a)
+        # mkxp-z's Marshal.load turns every binary string into UTF-8. The data
+        # handled here is raw bytes, and the game's own scripts index it per byte
+        # (string[0], slice!), so it has to be binary again, as in stock RGSS3.
+        begin
+          a[0].force_encoding(Encoding::ASCII_8BIT) if a[0].is_a?(String) && !a[0].frozen?
+        rescue Exception
+        end
         AnyPlayWFCrypt.log("#{@fn} key=#{hx.call(a[4], 32)} iv=#{hx.call(a[3], 32)} enc=#{(a[0].encoding rescue '?')} head #{before} -> #{hx.call(a[0], 16)}")
         AnyPlayWFCrypt.log("#{@fn} nb=#{a[1].inspect} nk=#{a[2].inspect} len=#{a[5].inspect} iv=#{(a[3].bytesize rescue '?')} key=#{(a[4].bytesize rescue '?')} -> #{r.inspect}")
         r
