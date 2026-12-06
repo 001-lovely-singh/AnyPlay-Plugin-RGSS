@@ -131,6 +131,7 @@ void httpBindingInit();
 RB_METHOD(mkxpDelta);
 RB_METHOD(mkxpUptime);
 RB_METHOD(anyplayWfCrypt);
+RB_METHOD(anyplayWfSelfTest);
 RB_METHOD(mriPrint);
 RB_METHOD(mriP);
 RB_METHOD(mkxpDataDirectory);
@@ -256,6 +257,7 @@ static void mriBindingInit()
 	{
 		VALUE apNative = rb_define_module("AnyPlayNative");
 		_rb_define_module_function(apNative, "wf_crypt", anyplayWfCrypt);
+		_rb_define_module_function(apNative, "wf_selftest", anyplayWfSelfTest);
 	}
 
 	_rb_define_module_function(mod, "platform", mkxpPlatform);
@@ -390,6 +392,29 @@ RB_METHOD(anyplayWfCrypt) {
     bool ok = mode == 0 ? apwf::cbc_encrypt(p, (size_t)len, nb, nk, ivbuf, keybuf)
                         : apwf::cbc_decrypt(p, (size_t)len, nb, nk, ivbuf, keybuf);
     return INT2FIX(ok ? 1 : 0);
+}
+
+/* Known-answer self test of the built-in Rijndael, so the log can tell whether
+   it behaves the same on this phone as on the PC where it was verified. */
+RB_METHOD(anyplayWfSelfTest) {
+    RB_UNUSED_PARAM;
+    char out[96];
+    uint8_t k[32], p[32], o[32], d[32];
+    for (int i = 0; i < 16; i++) { k[i] = (uint8_t)i; p[i] = (uint8_t)(i * 0x11); }
+    apwf::Ctx c1;
+    bool aes = apwf::setup(c1, 4, 4, k);
+    if (aes) { apwf::enc_block(c1, p, o);
+        static const uint8_t exp[16] = {0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a};
+        aes = memcmp(o, exp, 16) == 0; }
+    for (int i = 0; i < 32; i++) { k[i] = (uint8_t)i; p[i] = (uint8_t)(i * 3 + 1); }
+    apwf::Ctx c2;
+    bool r256 = apwf::setup(c2, 8, 8, k);
+    if (r256) { apwf::enc_block(c2, p, o); apwf::dec_block(c2, o, d);
+        static const uint8_t exp2[32] = {0xbd,0xd4,0x62,0xa3,0xc3,0xf0,0x3e,0xdd,0xeb,0xe6,0xc6,0x04,0xb4,0x73,0x2c,0xde,
+                                         0x20,0x89,0x4e,0x6a,0x96,0xe4,0xfe,0x06,0xd7,0x16,0xdf,0x05,0x41,0x81,0x3b,0x95};
+        r256 = memcmp(o, exp2, 32) == 0 && memcmp(d, p, 32) == 0; }
+    snprintf(out, sizeof(out), "selftest aes128=%s rijndael256=%s", aes ? "ok" : "BAD", r256 ? "ok" : "BAD");
+    return rb_str_new_cstr(out);
 }
 
 RB_METHOD(mkxpDataDirectory) {
@@ -1560,7 +1585,10 @@ begin
         @mode = (@fn == "encrypt") ? 0 : 1
       end
       def call(*a)
+        hx = lambda { |x, n| (x.to_s.byteslice(0, n).unpack("H*")[0] rescue "?") }
+        before = hx.call(a[0], 16)
         r = AnyPlayNative.wf_crypt(@mode, *a)
+        AnyPlayWFCrypt.log("#{@fn} key=#{hx.call(a[4], 32)} iv=#{hx.call(a[3], 32)} enc=#{(a[0].encoding rescue '?')} head #{before} -> #{hx.call(a[0], 16)}")
         AnyPlayWFCrypt.log("#{@fn} nb=#{a[1].inspect} nk=#{a[2].inspect} len=#{a[5].inspect} iv=#{(a[3].bytesize rescue '?')} key=#{(a[4].bytesize rescue '?')} -> #{r.inspect}")
         r
       rescue Exception => e
@@ -1574,6 +1602,7 @@ begin
         if lib.to_s =~ /\Awfcrypt(\.dll)?\z/i && fn.to_s =~ /\A(en|de)crypt\z/i
           if defined?(AnyPlayNative)
             AnyPlayWFCrypt.log("using built-in #{fn} (no wfcrypt.dll on Android)")
+            AnyPlayWFCrypt.log(AnyPlayNative.wf_selftest) if defined?(AnyPlayNative.wf_selftest) rescue nil
             AnyPlayWFCrypt.trace_raises
             return AnyPlayWFCrypt.new(fn)
           else
