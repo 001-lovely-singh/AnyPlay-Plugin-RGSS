@@ -1534,20 +1534,51 @@ end
 # Rijndael (CBC) implementation. Only these two exact lookups are touched;
 # every other Win32API call (and every game that does not use wfcrypt) is unchanged.
 begin
-  if defined?(Win32API) && Win32API.is_a?(Class) && defined?(AnyPlayNative)
+  if defined?(Win32API) && Win32API.is_a?(Class)
     class AnyPlayWFCrypt
+      def self.log(msg)
+        AnyPlayLog.menu("wfcrypt: " + msg)
+      rescue Exception
+      end
+      def self.trace_raises
+        return if @tp
+        @n = 0
+        @tp = TracePoint.new(:raise) do |tp|
+          begin
+            if (@n += 1) <= 30
+              e = tp.raised_exception
+              AnyPlayWFCrypt.log("raise #{e.class}: #{e.message.to_s[0, 160]} (#{tp.method_id} #{tp.path}:#{tp.lineno})")
+            end
+          rescue Exception
+          end
+        end
+        @tp.enable
+      rescue Exception
+      end
       def initialize(fn)
-        @mode = (fn.to_s.downcase == "encrypt") ? 0 : 1
+        @fn = fn.to_s.downcase
+        @mode = (@fn == "encrypt") ? 0 : 1
       end
       def call(*a)
-        AnyPlayNative.wf_crypt(@mode, *a)
+        r = AnyPlayNative.wf_crypt(@mode, *a)
+        AnyPlayWFCrypt.log("#{@fn} nb=#{a[1].inspect} nk=#{a[2].inspect} len=#{a[5].inspect} iv=#{(a[3].bytesize rescue '?')} key=#{(a[4].bytesize rescue '?')} -> #{r.inspect}")
+        r
+      rescue Exception => e
+        AnyPlayWFCrypt.log("#{@fn} raised #{e.class}: #{e.message}")
+        raise
       end
     end
     class << Win32API
       alias_method :__anyplay_new_wf, :new
       def new(lib, fn, *rest)
         if lib.to_s =~ /\Awfcrypt(\.dll)?\z/i && fn.to_s =~ /\A(en|de)crypt\z/i
-          return AnyPlayWFCrypt.new(fn)
+          if defined?(AnyPlayNative)
+            AnyPlayWFCrypt.log("using built-in #{fn} (no wfcrypt.dll on Android)")
+            AnyPlayWFCrypt.trace_raises
+            return AnyPlayWFCrypt.new(fn)
+          else
+            AnyPlayWFCrypt.log("AnyPlayNative is missing, cannot emulate #{fn}")
+          end
         end
         __anyplay_new_wf(lib, fn, *rest)
       end
