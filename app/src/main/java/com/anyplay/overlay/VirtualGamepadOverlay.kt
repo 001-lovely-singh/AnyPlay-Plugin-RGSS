@@ -21,7 +21,8 @@ import kotlin.math.roundToInt
  *
  *   - a 10 dp grid is drawn over everything,
  *   - touches are intercepted (the game underneath gets nothing),
- *   - dragging a control moves it, snapping its top-left corner to the grid,
+ *   - dragging a control moves it, snapping to the edges/centers of the OTHER controls first
+ *     (the default buttons are not on the grid), else its top-left corner to the grid,
  *   - tapping a control (no drag) reports [onControlTapped] so the host can
  *     open the settings dialog.
  *
@@ -65,6 +66,9 @@ class VirtualGamepadOverlay(
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val gridStep = 10f * density
+
+    /** Within this distance a dragged control snaps to another control's edge/center. */
+    private val alignThreshold = 8f * density
 
     // LMB / RMB are "keys" with private codes (see MouseKeys); they become
     // real mouse events for the game instead of key events.
@@ -228,19 +232,60 @@ class VirtualGamepadOverlay(
         return null
     }
 
-    /** Moves [view] so its top-left lands on the nearest grid point (clamped on-screen). */
+    /**
+     * Moves [view]. On each axis it first snaps to another control's
+     * edge/center (within [alignThreshold]); if none is close it snaps to
+     * the grid. Result is clamped on-screen.
+     */
     private fun moveControl(view: ControlView, desiredLeft: Float, desiredTop: Float) {
         if (width == 0 || height == 0) return
-        val snappedLeft = (desiredLeft / gridStep).roundToInt() * gridStep
-        val snappedTop = (desiredTop / gridStep).roundToInt() * gridStep
-        val left = snappedLeft.coerceIn(0f, (width - view.width).toFloat().coerceAtLeast(0f))
-        val top = snappedTop.coerceIn(0f, (height - view.height).toFloat().coerceAtLeast(0f))
+        val others = views.values.filter { it !== view && it.visibility == VISIBLE }
+
+        val left = snapAxis(
+            desired = desiredLeft,
+            size = view.width.toFloat(),
+            targets = others.map { it.left.toFloat() to it.width.toFloat() }
+        ).coerceIn(0f, (width - view.width).toFloat().coerceAtLeast(0f))
+
+        val top = snapAxis(
+            desired = desiredTop,
+            size = view.height.toFloat(),
+            targets = others.map { it.top.toFloat() to it.height.toFloat() }
+        ).coerceIn(0f, (height - view.height).toFloat().coerceAtLeast(0f))
+
         val newCx = (left + view.width / 2f) / width
         val newCy = (top + view.height / 2f) / height
         val spec = view.spec
         if (abs(spec.cx - newCx) > 1e-4f || abs(spec.cy - newCy) > 1e-4f) {
             layout = layout.replace(spec.copy(cx = newCx, cy = newCy))
         }
+    }
+
+    /**
+     * One axis: the nearest alignment with another control
+     * (start/end/center/adjacent) if within the threshold, else the grid.
+     * [targets] = (start, size) of every other control on this axis.
+     */
+    private fun snapAxis(desired: Float, size: Float, targets: List<Pair<Float, Float>>): Float {
+        var best = Float.NaN
+        var bestDist = alignThreshold
+        for ((start, tSize) in targets) {
+            val candidates = floatArrayOf(
+                start,                          // start == start
+                start + tSize - size,           // end == end
+                start + tSize / 2f - size / 2f, // center == center
+                start + tSize,                  // just after the other
+                start - size                    // just before the other
+            )
+            for (c in candidates) {
+                val d = abs(c - desired)
+                if (d <= bestDist) {
+                    bestDist = d
+                    best = c
+                }
+            }
+        }
+        return if (!best.isNaN()) best else (desired / gridStep).roundToInt() * gridStep
     }
 
     /**
