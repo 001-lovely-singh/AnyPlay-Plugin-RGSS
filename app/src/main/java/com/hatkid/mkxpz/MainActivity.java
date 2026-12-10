@@ -286,44 +286,6 @@ public class MainActivity extends SDLActivity
         return null;
     }
 
-    /**
-     * Tells the engine where System.data_directory / APPDATA saves go
-     * (ANYPLAY_SAVE_DIR): the game folder (for a zip game GAME_PATH already is its save
-     * folder), or AnyPlay/Saves/<folder name>/ when that cannot be written to. When
-     * neither works it stays unset and the engine keeps its private folder.
-     */
-    private void exportSaveDir()
-    {
-        String result = null;
-        if (mCustomGameDir && GAME_PATH != null) {
-            File game = new File(GAME_PATH);
-            File fallback = new File(Environment.getExternalStorageDirectory(),
-                    "AnyPlay/Saves/" + game.getName());
-            for (File dir : new File[] { game, fallback }) {
-                if (isWritableDir(dir)) {
-                    result = dir.getAbsolutePath();
-                    break;
-                }
-            }
-        }
-        setNativeEnv("ANYPLAY_SAVE_DIR", result);
-        Log.i(TAG, "Save folder: " + (result == null ? "(app private storage)" : result));
-    }
-
-    private static boolean isWritableDir(File dir)
-    {
-        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) return false;
-        File probe = new File(dir, ".anyplay_write_test");
-        try {
-            new FileOutputStream(probe).close();
-            probe.delete();
-            return true;
-        } catch (IOException e) {
-            Log.w(TAG, "Save folder not writable: " + dir + " (" + e.getMessage() + ")");
-            return false;
-        }
-    }
-
     private static void writeBytes(File f, byte[] data) throws IOException
     {
         FileOutputStream out = new FileOutputStream(f);
@@ -638,7 +600,6 @@ public class MainActivity extends SDLActivity
         }
         sNativeLibDir = getApplicationInfo().nativeLibraryDir;
         if (mLaunchError == null) {
-            exportSaveDir();
             selectRubyRuntime(getIntent());
         }
 
