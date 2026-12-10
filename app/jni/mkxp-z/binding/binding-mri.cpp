@@ -1644,8 +1644,51 @@ begin
   __ap_files = __ap_base + "/files"
   [__ap_tmp, __ap_files].each { |d| (Dir.mkdir(d) unless File.directory?(d)) rescue nil }
   %w(TEMP TMP TMPDIR).each { |k| ENV[k] = __ap_tmp if ENV[k].nil? || ENV[k].empty? }
-  %w(APPDATA LOCALAPPDATA).each { |k| ENV[k] = __ap_files if ENV[k].nil? || ENV[k].empty? }
+  __ap_save = ENV['ANYPLAY_SAVE_DIR']
+  __ap_save = nil if __ap_save && __ap_save.empty?
+  if __ap_save && __ap_save.respond_to?(:force_encoding)
+    __ap_save = __ap_save.dup.force_encoding('UTF-8')
+  end
+  %w(APPDATA LOCALAPPDATA).each { |k| ENV[k] = __ap_save || __ap_files if ENV[k].nil? || ENV[k].empty? }
 rescue Exception
+end
+
+
+# Saves go to ANYPLAY_SAVE_DIR (normally the game folder) instead of the plugin's
+# private folder, which every game shared. Old saves are COPIED over once per game:
+# existing files are never overwritten and the originals are never deleted.
+begin
+  if __ap_save && defined?(System) && System.respond_to?(:data_directory)
+    __ap_old = System.data_directory.to_s
+    __ap_new = __ap_save.chomp('/') + (__ap_old[-1, 1] == '/' ? '/' : '')
+    (class << System; self; end).send(:define_method, :data_directory) { __ap_new.dup }
+
+    __ap_mark = File.join(__ap_save, '.anyplay_saves_copied')
+    unless File.exist?(__ap_mark)
+      __ap_copy = lambda do |from, to|
+        Dir.entries(from).each do |n|
+          # skip hidden files and the engine's own settings
+          next if n[0, 1] == '.' || n =~ /\A(keybindings\.mkxp|mkxp\.)/
+          src = File.join(from, n)
+          dst = File.join(to, n)
+          if File.directory?(src)
+            Dir.mkdir(dst) unless File.directory?(dst)
+            __ap_copy.call(src, dst)
+          elsif !File.exist?(dst)
+            tmp = dst + '.anyplay_tmp'
+            File.open(src, 'rb') { |i| File.open(tmp, 'wb') { |o| o.write(i.read) } }
+            File.utime(File.atime(src), File.mtime(src), tmp) rescue nil
+            File.rename(tmp, dst)
+          end
+        end
+      end
+      __ap_copy.call(__ap_old.chomp('/'), __ap_save.chomp('/'))
+      File.open(__ap_mark, 'w') { |f| f.write("old saves copied\n") }
+    end
+  end
+rescue Exception => e
+  # no marker is written, so the copy is tried again at the next start
+  $stderr.puts("AnyPlay: copying old saves failed: #{e.message}") rescue nil
 end
 
 
@@ -4095,41 +4138,6 @@ begin
     end
   end
   AnyPlaySaveWatch.startup
-rescue Exception
-end
-
-# Marshal.load of a file that holds objects of a class the game does not define
-# (seen: Pokemon Vanguard, "undefined class/module ControlConfig" while the game reads
-# its settings / save file at start-up). On Windows such a file is read by the same
-# game, here the class can be missing. Instead of stopping the game, an empty
-# placeholder class of that name is created and the load is tried again. If the game
-# defines the class later, it simply reopens the placeholder. Only runs after a
-# failure, so a normal load is not affected. The class name is written to AnyPlayLog.
-begin
-  m_load_ap = Marshal.method(:load)
-  Marshal.define_singleton_method(:load) do |src, *rest, **kw|
-    pos = (src.respond_to?(:pos) && src.respond_to?(:seek)) ? (src.pos rescue nil) : nil
-    can_retry = src.is_a?(String) || !pos.nil?
-    tries = 0
-    begin
-      kw.empty? ? m_load_ap.call(src, *rest) : m_load_ap.call(src, *rest, **kw)
-    rescue ArgumentError => e
-      name = e.message[/\Aundefined class\/module ([A-Z]\w*(?:::[A-Z]\w*)*)/, 1]
-      raise unless name && can_retry && (tries += 1) <= 25
-      parts = name.split("::")
-      base = Object
-      begin
-        parts[0..-2].each { |q| base = base.const_get(q, false) }
-      rescue NameError
-        raise e
-      end
-      raise e if base.const_defined?(parts[-1], false)
-      base.const_set(parts[-1], Class.new)
-      (AnyPlayLog.menu("Marshal.load: class #{name} is not defined by the game, using an empty placeholder") rescue nil)
-      src.seek(pos) if pos
-      retry
-    end
-  end
 rescue Exception
 end
 
