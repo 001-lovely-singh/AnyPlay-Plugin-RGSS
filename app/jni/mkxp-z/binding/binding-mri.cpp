@@ -4098,6 +4098,41 @@ begin
 rescue Exception
 end
 
+# Marshal.load of a file that holds objects of a class the game does not define
+# (seen: Pokemon Vanguard, "undefined class/module ControlConfig" while the game reads
+# its settings / save file at start-up). On Windows such a file is read by the same
+# game, here the class can be missing. Instead of stopping the game, an empty
+# placeholder class of that name is created and the load is tried again. If the game
+# defines the class later, it simply reopens the placeholder. Only runs after a
+# failure, so a normal load is not affected. The class name is written to AnyPlayLog.
+begin
+  m_load_ap = Marshal.method(:load)
+  Marshal.define_singleton_method(:load) do |src, *rest, **kw|
+    pos = (src.respond_to?(:pos) && src.respond_to?(:seek)) ? (src.pos rescue nil) : nil
+    can_retry = src.is_a?(String) || !pos.nil?
+    tries = 0
+    begin
+      kw.empty? ? m_load_ap.call(src, *rest) : m_load_ap.call(src, *rest, **kw)
+    rescue ArgumentError => e
+      name = e.message[/\Aundefined class\/module ([A-Z]\w*(?:::[A-Z]\w*)*)/, 1]
+      raise unless name && can_retry && (tries += 1) <= 25
+      parts = name.split("::")
+      base = Object
+      begin
+        parts[0..-2].each { |q| base = base.const_get(q, false) }
+      rescue NameError
+        raise e
+      end
+      raise e if base.const_defined?(parts[-1], false)
+      base.const_set(parts[-1], Class.new)
+      (AnyPlayLog.menu("Marshal.load: class #{name} is not defined by the game, using an empty placeholder") rescue nil)
+      src.seek(pos) if pos
+      retry
+    end
+  end
+rescue Exception
+end
+
 AnyPlayTouch.native_resize = (Graphics.method(:resize_screen) rescue nil)
 # Frame-time watcher: writes AnyPlay_perf_log.txt with one line for every frame
 # that took very long, saying whether the time went into the game's own scripts,
