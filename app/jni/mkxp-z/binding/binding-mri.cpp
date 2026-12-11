@@ -2097,6 +2097,13 @@ module AnyPlayLog
       raw("[#{stamp}] #{clean(msg, 700)}")
     end
 
+    # hangs / frozen or black screen: own cap, so tap and menu lines can never use it up
+    def diag(msg)
+      return if (@cnt[:diag] += 1) > 40
+      start
+      raw("[#{stamp}] #{clean(msg, 1800)}")
+    end
+
     def script_errors(errs, compat = "")
       return if errs.nil? || errs.empty?
       start
@@ -4183,25 +4190,31 @@ begin
 rescue Exception
 end
 
-# Stuck "frozen screen" guard.
+# Stuck "frozen screen" / "black screen" guard.
 # RGSS: Graphics.freeze keeps showing the old picture until Graphics.transition is called.
 # If a game freezes the screen and never calls transition (a scene change that went wrong,
 # an animation that ended differently on this engine, ...), the game keeps running and the
 # music plays, but the screen stays on the frozen picture (often black): "black screen after
-# the battle". After 6 s of this (and at least 150 frames) the guard writes what happened
-# into AnyPlayLog.txt (last freeze / transition calls and where they came from) and calls
-# Graphics.transition once, which shows the real current screen. A game that behaves
-# normally never gets this far. A file anyplay_no_unfreeze.txt in the game folder turns
-# the repair off (the report is still written).
+# the battle". Same picture when Graphics.brightness stays 0 after a fade-out.
+#   frozen: after 6 s (and 150 frames) a report goes into AnyPlayLog.txt (last freeze /
+#           transition calls and where they came from) and Graphics.transition(1) is called.
+#   dark:   after 6 s a report is written; after 15 s (400 frames) brightness is set to 255.
+# A game that behaves normally never gets this far. A file anyplay_no_unfreeze.txt in the
+# game folder turns the repairs off (the reports are still written).
 module AnyPlayFreeze
   @limit_s = 6.0
   @limit_updates = 150
+  @dark_fix_s = 15.0
+  @dark_fix_updates = 400
   @since = nil
   @upd = 0
   @ring = []
   @fired = 0
   @t0 = nil
   @off = false
+  @dark_since = nil
+  @dark_upd = 0
+  @dark_logged = false
   class << self
     def now; Process.clock_gettime(Process::CLOCK_MONOTONIC); end
     def off!; @off = true; end
@@ -4214,6 +4227,12 @@ module AnyPlayFreeze
       (caller(3, 3) || []).map { |c| AnyPlayLog.label(c) }.join(" < ")
     rescue Exception
       "?"
+    end
+    def state
+      sc = ($scene.class rescue "?")
+      ib = (($game_temp ? $game_temp.in_battle : "-") rescue "?")
+      mp = (($game_map ? $game_map.map_id : "-") rescue "?")
+      "scene=#{sc} in_battle=#{ib} map=#{mp} frame=#{(Graphics.frame_count rescue '?')} brightness=#{(Graphics.brightness rescue '?')}"
     end
     def on_freeze
       @since = now
@@ -4228,17 +4247,38 @@ module AnyPlayFreeze
     end
     # called once per Graphics.update, before the engine's own update
     def tick
-      return unless @since
-      @upd += 1
-      return if @upd < @limit_updates || (now - @since) < @limit_s
-      secs = (now - @since).round(1)
-      @since = nil
-      @fired += 1
-      if @fired <= 10
-        br = (Graphics.brightness rescue "?")
-        AnyPlayLog.menu("frozen screen: Graphics.freeze without Graphics.transition for #{secs}s while the game kept running (brightness=#{br})" + (@off ? " [repair off]" : " -> calling Graphics.transition") + ". Recent: " + @ring.join(" | "))
+      t = now
+      if @since
+        @upd += 1
+        if @upd >= @limit_updates && (t - @since) >= @limit_s
+          secs = (t - @since).round(1)
+          @since = nil
+          @fired += 1
+          if @fired <= 10
+            AnyPlayLog.diag("frozen screen: Graphics.freeze without Graphics.transition for #{secs}s while the game kept running (#{state})" + (@off ? " [repair off]" : " -> calling Graphics.transition") + ". Recent: " + @ring.join(" | "))
+          end
+          Graphics.__anyplay_transition(1) unless @off
+        end
       end
-      Graphics.__anyplay_transition(1) unless @off
+      if (Graphics.brightness.to_i <= 0 rescue false)
+        @dark_since ||= t
+        @dark_upd += 1
+        if !@dark_logged && @dark_upd >= @limit_updates && (t - @dark_since) >= @limit_s
+          @dark_logged = true
+          AnyPlayLog.diag("dark screen: Graphics.brightness is 0 for #{(t - @dark_since).round(1)}s while the game kept running (#{state}). Recent: " + @ring.join(" | "))
+        end
+        if !@off && @dark_upd >= @dark_fix_updates && (t - @dark_since) >= @dark_fix_s
+          AnyPlayLog.diag("dark screen: still 0 after #{(t - @dark_since).round(1)}s -> setting Graphics.brightness = 255 (#{state})")
+          Graphics.brightness = 255
+          @dark_since = nil
+          @dark_upd = 0
+          @dark_logged = false
+        end
+      else
+        @dark_since = nil
+        @dark_upd = 0
+        @dark_logged = false
+      end
     rescue Exception
     end
   end
@@ -4617,7 +4657,7 @@ module AnyPlayPerf
             same += 1
             if same == 2 || same == 5 || same == 15
               bt = (main.backtrace(0, 25) || []).map { |l| AnyPlayLog.label(l) }.join("\n      from ")
-              AnyPlayLog.menu("watchdog: no frame for #{same * 2}s (frames so far #{b}) main thread at: " + bt)
+              AnyPlayLog.diag("watchdog: no frame for #{same * 2}s (frames so far #{b}) main thread at: " + bt)
             end
           else
             same = 0
