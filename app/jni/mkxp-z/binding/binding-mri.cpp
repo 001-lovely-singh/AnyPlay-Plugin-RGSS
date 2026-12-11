@@ -1944,8 +1944,8 @@ end
 module AnyPlayLog
   VERSION   = "0.1.47"
   FILE      = "AnyPlayLog.txt"
-  MAX_BYTES = 250_000
-  CAPS      = { error: 200, note: 400 }
+  MAX_BYTES = 600_000
+  CAPS      = { error: 200, note: 1500 }
   @bytes = 0
   @started = false
   @full = false
@@ -2101,7 +2101,7 @@ module AnyPlayLog
     def diag(msg)
       return if (@cnt[:diag] += 1) > 40
       start
-      raw("[#{stamp}] #{clean(msg, 1800)}")
+      raw("[#{stamp}] #{clean(msg, 4000)}")
     end
 
     def script_errors(errs, compat = "")
@@ -2664,7 +2664,7 @@ module AnyPlayTouch
     # call stack of the code that called Graphics.update). Only the first taps.
     def diag_not_free
       @diag = (@diag || 0) + 1
-      return if @diag > 40
+      return if @diag > 6   # each one is ~20 lines: more would use up the whole log
       why = []
       why << "scene_not_map" unless scene_is_map?
       why << "msgwin" if ($game_temp.message_window_showing rescue false)
@@ -2724,7 +2724,7 @@ module AnyPlayTouch
 
     def on_tap(mx, my)
       @route = []; @face = nil; @dir = nil; @expect = nil; @keys = []; @pan = nil
-      AnyPlayLog.write("tap #{mx},#{my} scene=#{(defined?(SceneManager) ? SceneManager.scene : $scene).class} free=#{map_free?} player=#{($game_player.x rescue '?')},#{($game_player.y rescue '?')}")
+      AnyPlayLog.write("tap #{mx},#{my} scene=#{(defined?(SceneManager) ? SceneManager.scene : $scene).class} free=#{map_free?} player=#{($game_player.x rescue '?')},#{($game_player.y rescue '?')}") if ((@taplog = (@taplog || 0) + 1) <= 30)
       unless map_free?
         diag_not_free
         r = AnyPlayMenu.tap(mx, my)     # menus: pick the tapped entry first
@@ -4275,7 +4275,8 @@ module AnyPlayBlack
         @black += 1
         if @black == 3 && @reports < 5
           @reports += 1
-          AnyPlayLog.diag("black screen: the picture the game draws has been black for ~#{@black * 4}s (not frozen, brightness not 0). " + AnyPlayFreeze.state + " | " + dump)
+          at = (caller(0).reject { |l| l =~ /^eval:/ }.first(18).map { |l| AnyPlayLog.label(l) }.join(" < ") rescue "?")
+          AnyPlayLog.diag("black screen: the picture the game draws has been black for ~#{@black * 4}s (not frozen, brightness not 0). " + AnyPlayFreeze.state + " | game code is at: " + at + " | " + dump)
         end
       else
         @black = 0
