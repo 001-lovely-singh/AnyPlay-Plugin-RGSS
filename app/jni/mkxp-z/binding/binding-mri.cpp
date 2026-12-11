@@ -4755,6 +4755,25 @@ module AnyPlayPerf
     end
   rescue Exception
   end
+  # Essentials v20+ defines Graphics.delta_s = Graphics.delta / 1_000_000 (it expects MICROSECONDS),
+  # but this engine's Graphics.delta already returns SECONDS, so delta_s came out ~4e-8 and every
+  # time-based animation (battle intro, transitions...) never finished. Make delta_s correct.
+  def self.fix_delta_s
+    return unless Graphics.respond_to?(:delta_s)
+    d = Graphics.delta.to_f
+    s = Graphics.delta_s.to_f
+    if d > 0.0005 && d < 5.0 && s < d * 0.001
+      class << Graphics
+        def delta_s
+          Graphics.delta.to_f
+        end
+      end
+      AnyPlayLog.diag("fixed Graphics.delta_s (was #{s}, delta=#{d})")
+    end
+    @delta_ok = true if s >= d * 0.001
+  rescue Exception
+    @delta_ok = true
+  end
   def self.run(orig)
     @beat = (@beat || 0) + 1
     t1 = now
@@ -4765,6 +4784,7 @@ module AnyPlayPerf
     AnyPlayLog.watch
     start_sampler
     late_shims
+    fix_delta_s if !@delta_ok && (@beat % 20 == 1) && @beat < 3000
     AnyPlayFreeze.tick
     r = orig.call
     t2 = now
