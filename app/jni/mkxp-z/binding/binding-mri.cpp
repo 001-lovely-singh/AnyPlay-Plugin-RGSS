@@ -4183,6 +4183,85 @@ begin
 rescue Exception
 end
 
+# Stuck "frozen screen" guard.
+# RGSS: Graphics.freeze keeps showing the old picture until Graphics.transition is called.
+# If a game freezes the screen and never calls transition (a scene change that went wrong,
+# an animation that ended differently on this engine, ...), the game keeps running and the
+# music plays, but the screen stays on the frozen picture (often black): "black screen after
+# the battle". After 6 s of this (and at least 150 frames) the guard writes what happened
+# into AnyPlayLog.txt (last freeze / transition calls and where they came from) and calls
+# Graphics.transition once, which shows the real current screen. A game that behaves
+# normally never gets this far. A file anyplay_no_unfreeze.txt in the game folder turns
+# the repair off (the report is still written).
+module AnyPlayFreeze
+  @limit_s = 6.0
+  @limit_updates = 150
+  @since = nil
+  @upd = 0
+  @ring = []
+  @fired = 0
+  @t0 = nil
+  @off = false
+  class << self
+    def now; Process.clock_gettime(Process::CLOCK_MONOTONIC); end
+    def off!; @off = true; end
+    def ev(s)
+      @t0 ||= now
+      @ring << format("%.1fs %s", now - @t0, s)
+      @ring.shift if @ring.size > 24
+    end
+    def where
+      (caller(3, 3) || []).map { |c| AnyPlayLog.label(c) }.join(" < ")
+    rescue Exception
+      "?"
+    end
+    def on_freeze
+      @since = now
+      @upd = 0
+      ev("freeze at " + where)
+    rescue Exception
+    end
+    def on_transition(a)
+      ev("transition#{a.first(2).inspect[0, 50]} " + (@since ? "after #{(now - @since).round(1)}s frozen" : "(not frozen)") + " at " + where)
+      @since = nil
+    rescue Exception
+    end
+    # called once per Graphics.update, before the engine's own update
+    def tick
+      return unless @since
+      @upd += 1
+      return if @upd < @limit_updates || (now - @since) < @limit_s
+      secs = (now - @since).round(1)
+      @since = nil
+      @fired += 1
+      if @fired <= 10
+        br = (Graphics.brightness rescue "?")
+        AnyPlayLog.menu("frozen screen: Graphics.freeze without Graphics.transition for #{secs}s while the game kept running (brightness=#{br})" + (@off ? " [repair off]" : " -> calling Graphics.transition") + ". Recent: " + @ring.join(" | "))
+      end
+      Graphics.__anyplay_transition(1) unless @off
+    rescue Exception
+    end
+  end
+end
+begin
+  AnyPlayFreeze.off! if File.exist?("anyplay_no_unfreeze.txt")
+  if Graphics.respond_to?(:freeze) && Graphics.respond_to?(:transition) && !Graphics.respond_to?(:__anyplay_transition)
+    Graphics.singleton_class.class_eval do
+      alias_method :__anyplay_freeze, :freeze
+      alias_method :__anyplay_transition, :transition
+      def freeze(*a)
+        AnyPlayFreeze.on_freeze
+        __anyplay_freeze(*a)
+      end
+      def transition(*a)
+        AnyPlayFreeze.on_transition(a)
+        __anyplay_transition(*a)
+      end
+    end
+  end
+rescue Exception
+end
+
 AnyPlayTouch.native_resize = (Graphics.method(:resize_screen) rescue nil)
 # Frame-time watcher: writes AnyPlay_perf_log.txt with one line for every frame
 # that took very long, saying whether the time went into the game's own scripts,
@@ -4560,6 +4639,7 @@ module AnyPlayPerf
     AnyPlayLog.watch
     start_sampler
     late_shims
+    AnyPlayFreeze.tick
     r = orig.call
     t2 = now
     AnyPlayLog.internal += 1
