@@ -4201,6 +4201,90 @@ end
 #   dark:   after 6 s a report is written; after 15 s (400 frames) brightness is set to 255.
 # A game that behaves normally never gets this far. A file anyplay_no_unfreeze.txt in the
 # game folder turns the repairs off (the reports are still written).
+# Black picture probe: every ~4 s the picture the game is drawing is sampled (Graphics.snap_to_bitmap,
+# 20 pixels). If it is black three times in a row (not frozen, brightness not 0, so neither of the
+# guards below applies) AnyPlayLog.txt gets one "black screen:" line with the game state, every
+# Viewport (rect, z, colour, tone) and every big visible Sprite, which shows what covers the screen.
+# It only reports; it never changes anything. A file anyplay_no_probe.txt in the game folder
+# switches the probe off.
+module AnyPlayBlack
+  EVERY = 240
+  @off = (File.exist?("anyplay_no_probe.txt") rescue false)
+  @n = 0
+  @black = 0
+  @reports = 0
+  class << self
+    def f(v); v.respond_to?(:round) ? v.round(1) : v; end
+    def sample
+      bm = Graphics.snap_to_bitmap
+      return nil unless bm
+      begin
+        w = bm.width
+        h = bm.height
+        return nil if w <= 0 || h <= 0
+        [0.1, 0.3, 0.5, 0.7, 0.9].each do |fx|
+          [0.15, 0.4, 0.65, 0.9].each do |fy|
+            c = bm.get_pixel((w * fx).to_i, (h * fy).to_i)
+            return false if c.red > 12 || c.green > 12 || c.blue > 12
+          end
+        end
+        true
+      ensure
+        (bm.dispose rescue nil)
+      end
+    end
+    def dump
+      out = []
+      gt = $game_temp
+      if gt
+        out << "game_temp: " + %w[in_battle transition_processing transition_name player_transferring battle_calling gameover message_window_showing].map { |m| gt.respond_to?(m) ? "#{m}=#{gt.send(m).inspect[0, 30]}" : nil }.compact.join(" ")
+      end
+      if $game_screen
+        t = ($game_screen.tone rescue nil)
+        out << "game_screen.tone=" + (t ? [t.red, t.green, t.blue, t.gray].map { |x| f(x) }.inspect : "-")
+      end
+      vps = ObjectSpace.each_object(Viewport).to_a.reject { |v| (v.disposed? rescue true) }
+      out << "viewports(#{vps.size}): " + vps.first(14).map { |v|
+        begin
+          r = v.rect; c = v.color; t = v.tone
+          "[#{r.x},#{r.y},#{r.width}x#{r.height} z=#{v.z} vis=#{v.visible} col=#{[c.red, c.green, c.blue, c.alpha].map { |x| f(x) }.inspect} tone=#{[t.red, t.green, t.blue, t.gray].map { |x| f(x) }.inspect}]"
+        rescue Exception
+          "[?]"
+        end
+      }.join(" ")
+      sps = ObjectSpace.each_object(Sprite).to_a.reject { |s| (s.disposed? rescue true) || !(s.visible rescue false) }
+      big = sps.select { |s| (b = s.bitmap) && b.width * b.height >= 60_000 rescue false }
+      out << "sprites visible=#{sps.size} big(#{big.size}): " + big.first(8).map { |s|
+        begin
+          "[#{s.bitmap.width}x#{s.bitmap.height} @#{s.x},#{s.y} z=#{s.z} op=#{s.opacity} #{s.viewport ? 'vp' : 'novp'}]"
+        rescue Exception
+          "[?]"
+        end
+      }.join(" ")
+      out.join(" | ")
+    rescue Exception => e
+      "dump failed: #{e.class}"
+    end
+    # skip = the screen is frozen or brightness is 0 (reported by AnyPlayFreeze instead)
+    def tick(skip)
+      @n += 1
+      return if @off || @n < 600 || @n % EVERY != 0 || skip
+      d = sample
+      return if d.nil?
+      if d
+        @black += 1
+        if @black == 3 && @reports < 5
+          @reports += 1
+          AnyPlayLog.diag("black screen: the picture the game draws has been black for ~#{@black * 4}s (not frozen, brightness not 0). " + AnyPlayFreeze.state + " | " + dump)
+        end
+      else
+        @black = 0
+      end
+    rescue Exception
+    end
+  end
+end
+
 module AnyPlayFreeze
   @limit_s = 6.0
   @limit_updates = 150
@@ -4279,6 +4363,7 @@ module AnyPlayFreeze
         @dark_upd = 0
         @dark_logged = false
       end
+      AnyPlayBlack.tick(!!@since || !!@dark_since)
     rescue Exception
     end
   end
