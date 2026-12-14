@@ -1810,22 +1810,67 @@ module AnyPlayFastFiles
   def self.now
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
+  # Reads a folder. Windows ignores upper/lower case in names, Android does not: a game may ask
+  # for "Graphics/Pokemon/icons" while the folder is "Graphics/Pokemon/Icons". When the exact
+  # spelling fails, the folder is searched for ignoring case, one level at a time.
+  # Returns [real folder path, names] or nil.
+  def self.read_dir(dir, depth = 0)
+    [dir, Dir.children(dir)]
+  rescue Exception
+    return nil if depth > 8
+    parent = File.dirname(dir)
+    base = File.basename(dir)
+    return nil if parent == dir || base.empty? || base == "."
+    if parent == "."
+      rp = "."
+      pnames = (Dir.children(".") rescue nil)
+    else
+      r = read_dir(parent, depth + 1)
+      return nil unless r
+      rp, pnames = r
+    end
+    return nil unless pnames
+    low = base.downcase
+    hit = pnames.find { |n| n.downcase == low }
+    return nil unless hit
+    real = (rp == "." ? hit : File.join(rp, hit))
+    begin
+      [real, Dir.children(real)]
+    rescue Exception
+      nil
+    end
+  end
+  # [ {exact name => true}, {lower case name => real name}, real folder path ]
   def self.listing(dir)
     e = @dirs[dir]
     return e[1] if e && (now - e[0]) < TTL
     names = {}
+    lower = {}
+    rdir = dir
     t0 = now
     begin
-      Dir.children(dir).each { |n| names[n] = true }
+      r = read_dir(dir)
+      if r
+        rdir = r[0]
+        r[1].each do |n|
+          names[n] = true
+          k = n.downcase
+          lower[k] = n unless lower.key?(k)
+        end
+      end
     rescue Exception
       names = {}
+      lower = {}
     end
     count_list((now - t0) * 1000.0)
     @dirs.clear if @dirs.size > 400
-    @dirs[dir] = [now, names]
-    names
+    res = [names, lower, rdir]
+    @dirs[dir] = [now, res]
+    res
   end
-  # true / false when the list can answer, nil when the real call must be used
+  # false when the file is not there, :maybe when the exact name is there (ask the real call),
+  # a String (the real spelling of the path) when it exists only with other upper/lower case,
+  # nil when the real call must be used
   def self.known(path)
     return nil unless path.is_a?(String) && path.bytesize < 400 && path =~ RES
     return nil if path.include?("..") || path.end_with?("/")
@@ -1833,8 +1878,11 @@ module AnyPlayFastFiles
     return nil unless base.ascii_only?
     dir = File.dirname(path)
     return nil if dir.empty?
-    names = listing(dir)
-    names.key?(base) ? :maybe : false
+    names, lower, rdir = listing(dir)
+    actual = names.key?(base) ? base : lower[base.downcase]
+    return false unless actual
+    return :maybe if actual == base && rdir == dir
+    File.join(rdir, actual)
   rescue Exception
     nil
   end
@@ -1922,11 +1970,12 @@ module AnyPlayFastFiles
       elsif k == false
         false
       else
-        key = tag + path
+        real = k.is_a?(String) ? k : path
+        key = tag + real
         yes = AnyPlayFastFiles.yes
         v = yes[key]
         if v.nil?
-          v = orig.call(path)
+          v = orig.call(real)
           yes.clear if yes.size > 30_000
           yes[key] = v
         end
