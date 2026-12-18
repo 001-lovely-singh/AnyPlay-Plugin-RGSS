@@ -1664,6 +1664,156 @@ begin
 rescue Exception
 end
 
+# "bado_bmp.dll" (the "Drawing methods 3 kinds" script, number 124 in this game): a Windows DLL that reads RGSS Bitmap
+# memory directly. It cannot load on Android, and its 'rotate' function has 11 arguments
+# (MiniFFI allows 10), so the script stopped the game at start. Only these two lookups,
+# Win32API.new("bado_bmp", "bilinear"/"rotate", ...), are answered here; everything else
+# (other libraries, other games) is unchanged.
+begin
+  if defined?(Win32API) && Win32API.is_a?(Class)
+    class Bitmap
+      alias_method :__anyplay_native_stretch_blt, :stretch_blt unless method_defined?(:__anyplay_native_stretch_blt)
+    end
+    class AnyPlayBado
+      def self.log(msg)
+        AnyPlayLog.menu("bado_bmp: " + msg)
+      rescue Exception
+      end
+      def self.bmp(id)
+        o = ObjectSpace._id2ref(id.to_i)
+        (o.is_a?(Bitmap) && !o.disposed?) ? o : nil
+      rescue Exception
+        nil
+      end
+      # bilinear(dst, src, dw, dh, sx, sy, sw, sh): stretch the source rect over the whole dst
+      def self.bilinear(dst, src, dw, dh, sx, sy, sw, sh)
+        return if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0
+        dst.__anyplay_native_stretch_blt(Rect.new(0, 0, dw, dh), src, Rect.new(sx, sy, sw, sh), 255)
+      end
+      # rotate(dst, src, w, h, sx, sy, sw, sh, deg, zoom_x*1000, zoom_y*1000):
+      # source rect, rotated counter-clockwise by deg and zoomed, centred in dst (bilinear)
+      def self.rotate(dst, src, w, h, sx, sy, sw, sh, deg, zx, zy)
+        return if w <= 0 || h <= 0 || sw <= 0 || sh <= 0
+        return if dst.width != w || dst.height != h
+        zx = zx / 1000.0
+        zy = zy / 1000.0
+        return if zx == 0.0 || zy == 0.0
+        bw = src.width
+        bh = src.height
+        sd = src.raw_data.unpack("C*")
+        rad = deg * Math::PI / 180.0
+        c = Math.cos(rad)
+        s = Math.sin(rad)
+        out = Array.new(w * h * 4, 0)
+        cxd = w / 2.0
+        cyd = h / 2.0
+        cxs = sx + sw / 2.0 - 0.5
+        cys = sy + sh / 2.0 - 0.5
+        x1 = sx
+        x2 = sx + sw - 1
+        y1 = sy
+        y2 = sy + sh - 1
+        x1 = 0 if x1 < 0
+        y1 = 0 if y1 < 0
+        x2 = bw - 1 if x2 > bw - 1
+        y2 = bh - 1 if y2 > bh - 1
+        y = 0
+        while y < h
+          dy = y + 0.5 - cyd
+          x = 0
+          while x < w
+            dx = x + 0.5 - cxd
+            u = (dx * c - dy * s) / zx + cxs
+            v = (dx * s + dy * c) / zy + cys
+            if u > x1 - 1 && u < x2 + 1 && v > y1 - 1 && v < y2 + 1
+              ix = u.floor
+              iy = v.floor
+              fx = u - ix
+              fy = v - iy
+              a = 0.0
+              r = 0.0
+              g = 0.0
+              b = 0.0
+              j = 0
+              while j < 2
+                yy = iy + j
+                if yy >= y1 && yy <= y2
+                  wy = j == 0 ? 1.0 - fy : fy
+                  i = 0
+                  while i < 2
+                    xx = ix + i
+                    if xx >= x1 && xx <= x2
+                      k = (yy * bw + xx) * 4
+                      al = sd[k + 3]
+                      if al > 0
+                        wt = (i == 0 ? 1.0 - fx : fx) * wy * al
+                        a += wt
+                        r += wt * sd[k]
+                        g += wt * sd[k + 1]
+                        b += wt * sd[k + 2]
+                      end
+                    end
+                    i += 1
+                  end
+                end
+                j += 1
+              end
+              if a > 0.0
+                o = (y * w + x) * 4
+                out[o] = (r / a).round
+                out[o + 1] = (g / a).round
+                out[o + 2] = (b / a).round
+                al = a.round
+                out[o + 3] = al > 255 ? 255 : al
+              end
+            end
+            x += 1
+          end
+          y += 1
+        end
+        dst.raw_data = out.pack("C*")
+      end
+      def initialize(fn)
+        @fn = fn.to_s.downcase
+      end
+      def call(*a)
+        dst = AnyPlayBado.bmp(a[0])
+        src = AnyPlayBado.bmp(a[1])
+        return 0 if dst.nil? || src.nil?
+        a = a.map { |n| n.to_i }
+        if @fn == "bilinear"
+          AnyPlayBado.bilinear(dst, src, *a[2, 6])
+        elsif @fn == "rotate"
+          AnyPlayBado.rotate(dst, src, *a[2, 9])
+        else
+          return 0
+        end
+        1
+      rescue Exception => e
+        unless AnyPlayBado.instance_variable_get(:@err)
+          AnyPlayBado.instance_variable_set(:@err, true)
+          AnyPlayBado.log("#{@fn} failed: #{e.class}: #{e.message.to_s[0, 160]}")
+        end
+        0
+      end
+    end
+    class << Win32API
+      alias_method :__anyplay_new_bado, :new
+      def new(lib, fn, *rest)
+        if lib.to_s =~ /\Abado_bmp(\.dll)?\z/i && fn.to_s =~ /\A(bilinear|rotate)\z/i
+          unless AnyPlayBado.instance_variable_get(:@logged)
+            AnyPlayBado.instance_variable_set(:@logged, true)
+            AnyPlayBado.log("using built-in emulation (no bado_bmp.dll on Android)")
+          end
+          return AnyPlayBado.new(fn)
+        end
+        __anyplay_new_bado(lib, fn, *rest)
+      end
+    end
+  end
+rescue Exception
+end
+
 # Some Essentials games (MKXP Compatibility Fix script) call
 # Graphics.mkxp_snap_to_bitmap, the old name of snap_to_bitmap.
 begin
