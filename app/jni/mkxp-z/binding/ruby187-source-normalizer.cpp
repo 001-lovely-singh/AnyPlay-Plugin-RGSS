@@ -120,6 +120,17 @@ lambda { |s, name|
   begin
     s = $__anyplay_fix_proc_return.call(s) if $__anyplay_fix_proc_return
     s = s.gsub(/\.new[ \t]+\(/, '.new(')
+    # Ruby 3: "class << Input" at the top level with @@vars inside raises "class variable access
+    # from toplevel" (Ruby 1.8-2.x kept them on the singleton class). Give each such block its
+    # own storage: @@name becomes a global named after the block's constant. Only blocks that
+    # start in column 0 are touched; the ones nested in a class/module keep working as before.
+    if s.include?("class <<") && s.include?("@@")
+      s = s.gsub(/^class[ \t]*<<[ \t]*([A-Z]\w*(?:::[A-Z]\w*)*)[ \t]*\r?\n.*?^end\b/m) do
+        blk = $&
+        const = $1.gsub("::", "_")
+        blk.include?("@@") ? blk.gsub(/@@(\w+)/) { "$__ap_cv_#{const}_#{$1}" } : blk
+      end
+    end
     # Games written for newer mkxp-z call Audio.bgm_play(file, volume, pitch, position);
     # their own wrapper script only takes three arguments. Accept (and ignore) a fourth.
     if s.include?("def self.bgm_play") || s.include?("def self.bgs_play")
@@ -243,7 +254,7 @@ lambda { |s, name|
         // on a phone and gives the same answer on every launch, so its result is kept in
         // AnyPlay_script_cache.bin, keyed by script name + content checksum.
         VALUE cachedFix = rb_eval_string(R"RB(
-$__anyplay_ncache_ver = "n2-v9"
+$__anyplay_ncache_ver = "n2-v10"
 $__anyplay_ncache_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 $__anyplay_nhits = 0
 $__anyplay_ncount = 0
