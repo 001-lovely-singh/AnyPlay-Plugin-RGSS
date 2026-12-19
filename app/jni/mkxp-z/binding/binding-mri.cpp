@@ -1797,6 +1797,14 @@ begin
         0
       end
     end
+    # TRGSSX.dll (Windows only) has functions with 11 arguments; MiniFFI allows 10 and raised,
+    # and that script then calls exit. These few get an inert stand-in that returns 0, the same
+    # as the other TRGSSX functions already do on Android.
+    class AnyPlayNullFFI
+      def call(*a)
+        0
+      end
+    end
     class << Win32API
       alias_method :__anyplay_new_bado, :new
       def new(lib, fn, *rest)
@@ -1806,6 +1814,17 @@ begin
             AnyPlayBado.log("using built-in emulation (no bado_bmp.dll on Android)")
           end
           return AnyPlayBado.new(fn)
+        end
+        if lib.to_s =~ /\Atrgssx(\.dll)?\z/i
+          imp = rest[0]
+          n = imp.is_a?(Array) ? imp.size : imp.to_s.size
+          if n > 10
+            unless AnyPlayBado.instance_variable_get(:@logged_t)
+              AnyPlayBado.instance_variable_set(:@logged_t, true)
+              AnyPlayBado.log("TRGSSX: 11-argument functions stubbed (no TRGSSX.dll on Android)")
+            end
+            return AnyPlayNullFFI.new
+          end
         end
         __anyplay_new_bado(lib, fn, *rest)
       end
