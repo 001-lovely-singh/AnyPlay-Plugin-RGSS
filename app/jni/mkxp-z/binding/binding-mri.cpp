@@ -1805,6 +1805,44 @@ begin
         0
       end
     end
+    # kernel32 GetPrivateProfileInt / WritePrivateProfileString (Game.ini settings). The dummy
+    # returned 0 for every read, so a volume script that asks for "AudioVol/BGM, default 100"
+    # got 0 and the whole game played silent. Reads use the real ini file and fall back to the
+    # default the game passes; writes are kept in memory only (Game.ini is never modified).
+    class AnyPlayIni
+      @@mem = {}
+      def initialize(fn)
+        @w = fn.to_s =~ /\AWrite/i ? true : false
+      end
+      def call(*a)
+        sec = a[0].to_s.sub(/\0.*\z/m, "").downcase
+        key = a[1].to_s.sub(/\0.*\z/m, "").downcase
+        if @w
+          @@mem[[a[3].to_s.downcase, sec, key]] = a[2].to_s
+          return 1
+        end
+        file = a[3].to_s.sub(/\0.*\z/m, "")
+        mk = [file.downcase, sec, key]
+        return @@mem[mk].to_i if @@mem.key?(mk)
+        dflt = a[2].to_i
+        begin
+          cur = nil
+          File.open(file, "rb") do |fh|
+            fh.each_line do |ln|
+              ln = ln.strip
+              if ln =~ /\A\[(.*)\]\z/
+                cur = $1.strip.downcase
+              elsif cur == sec && ln =~ /\A([^=;]+?)\s*=\s*(.*)\z/ && $1.strip.downcase == key
+                v = $2.strip
+                return v =~ /\A-?\d+/ ? v.to_i : dflt
+              end
+            end
+          end
+        rescue Exception
+        end
+        dflt
+      end
+    end
     class << Win32API
       alias_method :__anyplay_new_bado, :new
       def new(lib, fn, *rest)
@@ -1814,6 +1852,9 @@ begin
             AnyPlayBado.log("using built-in emulation (no bado_bmp.dll on Android)")
           end
           return AnyPlayBado.new(fn)
+        end
+        if lib.to_s =~ /\Akernel32(\.dll)?\z/i && fn.to_s =~ /\A(GetPrivateProfileInt|WritePrivateProfileString)A?\z/i
+          return AnyPlayIni.new(fn)
         end
         if lib.to_s =~ /\Atrgssx(\.dll)?\z/i
           imp = rest[0]
