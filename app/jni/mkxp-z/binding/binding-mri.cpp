@@ -2126,6 +2126,9 @@ module AnyPlayFastFiles
       key = tag + path
       e = @short[key]
       t = now
+      # A missing Game.rgssad / rgss2a / rgss3a does not appear while the game runs, and some
+      # games ask for it all the time (over 1 ms per ask). Keep that "no" much longer.
+      neg_ttl = 60.0 if path =~ /\A(?:\.\/)?Game\.rgss(?:ad|2a|3a)\z/i
       return e[1] if e && (t - e[0]) < (e[1] ? pos_ttl : neg_ttl)
       v = timed(path, orig)
       @short.clear if @short.size > 20_000
@@ -4782,8 +4785,6 @@ module AnyPlayPerf
             end
             self.__anyplay_set_tileset(v)
           end
-          # Diagnostic: a little after a big tileset is shown, write down which tile ids the
-          # map uses (priority, terrain tag, row in the tileset) so missing tiles can be matched.
           if method_defined?(:update) && !method_defined?(:__anyplay_update)
           alias_method :__anyplay_update, :update
           def update(*a, &b)
@@ -4802,14 +4803,26 @@ module AnyPlayPerf
                 begin
                   dbg = (@tilemap.anyplay_debug rescue "")
                   bad = dbg.scan(/a(\d):(null|disposed|mega)/).map { |m| m[0].to_i }
+                  # Slots this repair filled before must follow the new tileset too.
+                  if n == 3 && @__ap_at_copies
+                    bad |= (0...7).select { |i| @__ap_at_copies[i] }
+                  end
                   if bad.empty?
                     @__ap_repush = nil if n > 45
                   else
                     @__ap_at_copies ||= []
+                    # Connected maps each have their OWN tilemap. The autotile names must come
+                    # from the map this tilemap draws, not from the map the player stands on
+                    # (that drew sea water where the neighbouring map has grass).
                     names = nil
                     begin
-                      names = $data_tilesets[$game_map.instance_variable_get(:@map).tileset_id].autotile_names
-                    rescue Exception => e0
+                      md = @tilemap.map_data
+                      maps = []
+                      maps.concat($MapFactory.maps) if defined?($MapFactory) && $MapFactory
+                      maps << $game_map if $game_map
+                      owner = maps.find { |m| m && m.data.equal?(md) }
+                      names = $data_tilesets[owner.instance_variable_get(:@map).tileset_id].autotile_names if owner
+                    rescue Exception
                       names = nil
                     end
                     diag = []
@@ -4817,25 +4830,25 @@ module AnyPlayPerf
                       nm = names && names[i].to_s
                       step = "s#{i}:name=#{nm.inspect}"
                       b = nil
-                      if nm && !nm.empty?
+                      # First choice: the bitmap the game itself gave this tilemap.
+                      begin
+                        gb = @tilemap.autotiles[i]
+                        step << " arr=#{gb ? (gb.disposed? ? 'disp' : "#{gb.width}x#{gb.height}") : 'nil'}"
+                        if gb && !gb.disposed? && gb.width > 0 && gb.height > 0
+                          b = Bitmap.new(gb.width, gb.height)
+                          b.blt(0, 0, gb, Rect.new(0, 0, gb.width, gb.height))
+                        end
+                      rescue Exception => e2
+                        step << " arr!#{e2.class}"
+                        b = nil
+                      end
+                      # Otherwise load it by name, only when we know which map this is.
+                      if b.nil? && nm && !nm.empty?
                         begin
                           b = Bitmap.new("Graphics/Autotiles/" + nm)
                           step << " load=#{b.width}x#{b.height}"
                         rescue Exception => e1
                           step << " load!#{e1.class}:#{e1.message.to_s[0, 40]}"
-                          b = nil
-                        end
-                      end
-                      if b.nil?
-                        begin
-                          gb = @tilemap.autotiles[i]
-                          step << " arr=#{gb ? (gb.disposed? ? 'disp' : "#{gb.width}x#{gb.height}") : 'nil'}"
-                          if gb && !gb.disposed? && gb.width > 0 && gb.height > 0
-                            b = Bitmap.new(gb.width, gb.height)
-                            b.blt(0, 0, gb, Rect.new(0, 0, gb.width, gb.height))
-                          end
-                        rescue Exception => e2
-                          step << " arr!#{e2.class}"
                           b = nil
                         end
                       end
@@ -4882,62 +4895,9 @@ module AnyPlayPerf
               @__ap_dump -= 1
               if @__ap_dump <= 0
                 @__ap_dump = nil
-                begin
-                  md = @tilemap.map_data
-                  pr = @tilemap.priorities
-                  tt = nil
-                  begin
-                    tset = $data_tilesets[$game_map.instance_variable_get(:@map).tileset_id]
-                    tt = tset.terrain_tags
-                    pr ||= tset.priorities
-                  rescue Exception
-                  end
-                  counts = Hash.new(0)
-                  md.xsize.times do |x|
-                    md.ysize.times do |y|
-                      md.zsize.times do |z|
-                        id = md[x, y, z]
-                        counts[id] += 1 if id && id >= 48
-                      end
-                    end
-                  end
-                  w = lambda { |m| AnyPlayLog.write(m) }
-                  auto_ids = counts.keys.select { |k| k < 384 }
-                  auto = auto_ids.inject(0) { |t, k| t + counts[k] }
-                  ids = counts.keys.select { |k| k >= 384 }.sort
-                  lane = lambda { |k| ((k - 384) / 8) / 365 }
-                  w.call("tilemap v2: map=#{md.xsize}x#{md.ysize}x#{md.zsize} priorities=#{pr ? pr.xsize : 'nil'} " \
-                         "autotile_cells=#{auto} tileset_ids=#{ids.size} max_row=#{ids.last ? (ids.last - 384) / 8 : '-'}")
-                  w.call("native tilemap: " + (@tilemap.anyplay_debug rescue "n/a (#{$!.class})"))
-                  names = (tset.autotile_names rescue nil)
-                  slots = (0..6).map do |i|
-                    bm = (@tilemap.autotiles[i] rescue nil)
-                    uses = auto_ids.select { |k| k / 48 - 1 == i }.inject(0) { |t, k| t + counts[k] }
-                    dims = bm ? ((bm.disposed? ? "disposed" : "#{bm.width}x#{bm.height}") rescue "?") : "nil"
-                    "#{i}:#{names ? names[i] : '?'}(#{dims},uses=#{uses})"
-                  end
-                  w.call("autotile slots: " + slots.join(" "))
-                  lanes = Hash.new(0)
-                  ids.each { |k| lanes[lane.call(k)] += counts[k] }
-                  w.call("tileset lane usage (365 rows per lane): " + lanes.sort.map { |l, c| "lane#{l}=#{c}" }.join(" "))
-                  tagc = Hash.new(0)
-                  ids.each { |k| tagc["tag#{tt ? tt[k] : '?'}/prio#{pr ? pr[k] : '?'}"] += counts[k] }
-                  w.call("tag/prio usage: " + tagc.sort_by { |_, v| -v }.first(14).map { |k, v| "#{k}=#{v}" }.join(" "))
-                  (0..2).each do |l|
-                    li = ids.select { |k| lane.call(k) == l }.sort_by { |k| -counts[k] }.first(10)
-                    w.call("lane#{l} top: " + li.map { |k| "#{k}x#{counts[k]}t#{tt ? tt[k] : '?'}p#{pr ? pr[k] : '?'}" }.join(" "))
-                  end
-                  if tt
-                    grass = ids.select { |k| tt[k] == 2 }.sort_by { |k| -counts[k] }.first(14)
-                    w.call("grass (tag 2): " + (grass.empty? ? "none" : grass.map { |k| "#{k}x#{counts[k]}(lane#{lane.call(k)},p#{pr ? pr[k] : '?'})" }.join(" ")))
-                  end
-                  if pr
-                    odd = counts.keys.select { |k| k >= 48 && (k >= pr.xsize || pr[k] > 5) }.first(10)
-                    w.call("bad priority ids: " + odd.inspect) unless odd.empty?
-                  end
-                rescue Exception => e
-                  AnyPlayLog.write("tilemap ids dump failed: #{e.class}: #{e.message}") rescue nil
-                end
+                # One short status line only. (Counting every cell of the map here made the
+                # game stutter shortly after each map was loaded.)
+                AnyPlayLog.write("native tilemap: " + @tilemap.anyplay_debug) rescue nil
               end
             end
             r
