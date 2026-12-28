@@ -1517,6 +1517,12 @@ Bignum = Integer unless defined?(Bignum)
             int preState = 0;
 #if RAPI_FULL > 187
             rb_eval_string_protect(R"RB(# AnyPlay RGSS plugin: runs before the game's own scripts (Android only).
+# Ruby 3 removed the old constants TRUE, FALSE and NIL. Game scripts and event commands written
+# for Ruby 1.8 / 1.9 / 2 still use them ("uninitialized constant Interpreter::FALSE").
+# On an older Ruby they already exist, so nothing changes there.
+Object.const_set(:TRUE, true) unless Object.const_defined?(:TRUE)
+Object.const_set(:FALSE, false) unless Object.const_defined?(:FALSE)
+Object.const_set(:NIL, nil) unless Object.const_defined?(:NIL)
 # 1) Plane/Sprite/... #dispose no longer crashes for subclasses that skip `super` in initialize
 # 2) game screen is resized to the game's own size (fills the screen)
 # 3) touch: tap = walk there / talk to NPC / confirm
