@@ -1675,6 +1675,93 @@ begin
 rescue Exception
 end
 
+# Some games ask Windows how big the screen is and divide by the answer (modified
+# "Fullscreen++" scripts). The dummy user32 answers 0, so 0.0/0.0 stops the game with
+# "FloatDomainError: NaN". Answer with the game's own size, like getclientrect above.
+# Only the screen size (GetSystemMetrics 0/1) and the work area (SystemParametersInfo
+# 0x30) are answered; every other question still goes to the original function.
+module AnyPlayScreen
+  module Shim
+    def call(*a)
+      w = Graphics.width.to_i
+      h = Graphics.height.to_i
+      if @__ap_screen == :metrics
+        return w if a[0] == 0
+        return h if a[0] == 1
+      elsif a[0] == 0x30 && a[2].is_a?(String) && !a[2].frozen? && a[2].bytesize >= 16
+        a[2][0, 16] = [0, 0, w, h].pack("l4")
+        return 1
+      end
+      super
+    end
+  end
+end
+begin
+  if defined?(Win32API) && Win32API.is_a?(Class)
+    class << Win32API
+      alias_method :__anyplay_new_screen, :new
+      def new(lib, fn, *rest)
+        o = __anyplay_new_screen(lib, fn, *rest)
+        if lib.to_s.downcase.sub(/\.dll\z/, "") == "user32"
+          kind = case fn.to_s.downcase
+                 when "getsystemmetrics" then :metrics
+                 when "systemparametersinfo", "systemparametersinfoa", "systemparametersinfow" then :spi
+                 end
+          if kind
+            o.instance_variable_set(:@__ap_screen, kind)
+            o.extend(AnyPlayScreen::Shim)
+          end
+        end
+        o
+      end
+    end
+  end
+rescue Exception
+end
+
+# Games that load their scripts from Data/Scripts/*.rb (LonaRPG) keep their .json and
+# .txt files with Windows line ends (CR LF). Windows removes the CR while reading a text
+# file, Android does not: the game's own JSON reader then loops until "stack level too
+# deep" and its dialog files are split wrongly. Read those two file types like Windows.
+# Active only for such a game; binary reads and all other files are not touched.
+module AnyPlayTextCR
+  def self.text?(path, mode, opts)
+    path = path.to_path if path.respond_to?(:to_path)
+    path.is_a?(String) && path.b =~ /\.(?:json|txt)\z/in &&
+      (mode.nil? || (mode.is_a?(String) && mode =~ /\Art?(?::|\z)/)) &&
+      (opts.keys & [:mode, :binmode, :universal_newline, :newline, :flags]).empty?
+  end
+  module Open                      # File.open, File.new and Kernel#open
+    def initialize(*args, **opts, &blk)
+      opts = opts.merge(universal_newline: true) if AnyPlayTextCR.text?(args[0], args[1], opts)
+      super(*args, **opts, &blk)
+    end
+  end
+  module Read                      # File.read, File.readlines, File.foreach
+    def read(*args, **opts)
+      if args.size == 1 && AnyPlayTextCR.text?(args[0], nil, opts)
+        opts = opts.merge(universal_newline: true)
+      end
+      super(*args, **opts)
+    end
+    def readlines(*args, **opts)
+      opts = opts.merge(universal_newline: true) if AnyPlayTextCR.text?(args[0], nil, opts)
+      super(*args, **opts)
+    end
+    def foreach(*args, **opts, &blk)
+      opts = opts.merge(universal_newline: true) if AnyPlayTextCR.text?(args[0], nil, opts)
+      super(*args, **opts, &blk)
+    end
+  end
+end
+begin
+  if File.file?("Data/Scripts/102_ScriptImport.rb")
+    File.prepend(AnyPlayTextCR::Open)
+    File.singleton_class.prepend(AnyPlayTextCR::Read)
+  end
+rescue Exception
+end
+
 # WF-RGSS games (White-Flute) decrypt their data through the Windows DLL "wfcrypt.dll".
 # Win32API.new("wfcrypt", "encrypt"/"decrypt", ...) is answered by a built-in
 # Rijndael (CBC) implementation. Only these two exact lookups are touched;
