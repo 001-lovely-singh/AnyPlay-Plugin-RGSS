@@ -403,7 +403,10 @@ inline void rb_bool_arg(VALUE arg, bool *out, int argPos = 0) {
             break;
             
         default:
-            rb_raise(rb_eTypeError, "Argument %d: Expected bool", argPos);
+            // AnyPlay: the Windows RGSS player takes any value here and treats everything
+            // except nil and false as true (scripts write  sprite.visible = @sprite ).
+            *out = true;
+            break;
     }
 }
 
