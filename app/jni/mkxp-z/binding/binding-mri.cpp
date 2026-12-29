@@ -1725,15 +1725,24 @@ end
 # deep" and its dialog files are split wrongly. Read those two file types like Windows.
 # Active only for such a game; binary reads and all other files are not touched.
 module AnyPlayTextCR
-  def self.text?(path, mode, opts)
+  def self.name?(path)
     path = path.to_path if path.respond_to?(:to_path)
-    path.is_a?(String) && path.b =~ /\.(?:json|txt)\z/in &&
+    path.is_a?(String) && path.b =~ /\.(?:json|txt)\z/in
+  end
+  def self.text?(path, mode, opts)
+    name?(path) &&
       (mode.nil? || (mode.is_a?(String) && mode =~ /\Art?(?::|\z)/)) &&
       (opts.keys & [:mode, :binmode, :universal_newline, :newline, :flags]).empty?
   end
   module Open                      # File.open, File.new and Kernel#open
     def initialize(*args, **opts, &blk)
-      opts = opts.merge(universal_newline: true) if AnyPlayTextCR.text?(args[0], args[1], opts)
+      if AnyPlayTextCR.text?(args[0], args[1], opts)
+        opts = opts.merge(universal_newline: true)
+      elsif opts.empty? && (args[1] == "w" || args[1] == "a") && AnyPlayTextCR.name?(args[0])
+        # Scripts loaded as raw bytes build non-UTF-8 strings (the game's error log).
+        # Windows writes them as they are; without "b" Ruby stops with a conversion error.
+        args = [args[0], args[1] + "b", *args[2..-1]]
+      end
       super(*args, **opts, &blk)
     end
   end
