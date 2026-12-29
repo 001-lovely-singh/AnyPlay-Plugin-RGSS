@@ -149,7 +149,10 @@ RB_METHOD(MiniFFI_initialize) {
             break;
     }
     
-    if (MINIFFI_MAX_ARGS < RARRAY_LEN(ary_imports))
+    // A dummy function (Windows DLL that does not exist on Android) is never really called, so
+    // its parameter count does not matter (e.g. CreateWindowEx has 12). The limit is only for
+    // functions that exist. rb_iv_get gives nil when "_dummy" was never set.
+    if (MINIFFI_MAX_ARGS < RARRAY_LEN(ary_imports) && !RTEST(rb_iv_get(self, "_dummy")))
         rb_raise(rb_eRuntimeError, "too many parameters: %ld/%ld\n",
                  RARRAY_LEN(ary_imports), MINIFFI_MAX_ARGS);
     
