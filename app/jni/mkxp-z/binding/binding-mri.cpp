@@ -1601,6 +1601,80 @@ begin
 rescue Exception
 end
 
+# Old key-input scripts (e.g. Hime "AllKey") read the keyboard with Ruby 1.9's DL library:
+#   @state = DL::CPtr.new(DL.malloc(256), 256); GetKeyboardState.call(@state.to_i)
+# Ruby 3 has no DL, and on Android GetKeyboardState does nothing, so no key would work.
+# DL is provided only when a script actually asks for it (defined?(DL) stays nil otherwise),
+# and GetKeyboardState is answered only for a DL buffer. Every other call is unchanged.
+module AnyPlayDL
+  @mem = {}
+  @last = 0x0A000000
+  def self.malloc(n)
+    @last += 0x10000
+    @mem[@last] = Array.new(n.to_i, 0)
+    @last
+  end
+  def self.free(addr)
+    @mem.delete(addr.to_i)
+    nil
+  end
+  def self.bytes(addr)
+    @mem[addr]
+  end
+  class CPtr
+    def initialize(addr, size = 0, *_)
+      @addr = addr.to_i
+      @bytes = AnyPlayDL.bytes(@addr) || Array.new(size.to_i, 0)
+    end
+    def to_i
+      @addr
+    end
+    def [](i)
+      @bytes[i] || 0
+    end
+    def []=(i, v)
+      @bytes[i] = v.to_i & 0xff
+    end
+  end
+  module Hook
+    def const_missing(name)
+      return super unless name == :DL
+      Object.const_set(:DL, AnyPlayDL) unless Object.const_defined?(:DL, false)
+      Object.const_get(:DL)
+    end
+  end
+end
+class AnyPlayKeyboardState
+  # the virtual keys the engine knows (mouse buttons, keyboard, numpad, F keys)
+  VKS = [1, 2, 8, 9, 13, 16, 17, 18, 27, *32..40, 45, 46, *48..57, *65..90, *96..105, *112..123, *160..165, *186..191]
+  def initialize(real)
+    @real = real
+  end
+  def call(*a)
+    buf = a[0].is_a?(Integer) ? AnyPlayDL.bytes(a[0]) : nil
+    return @real.call(*a) unless buf
+    @key ||= Win32API.new('user32', 'GetAsyncKeyState', 'i', 'i')
+    VKS.each do |vk|
+      buf[vk] = (@key.call(vk) & 0x8000) != 0 ? 0x80 : 0 if vk < buf.size
+    end
+    1
+  end
+end
+begin
+  Module.prepend(AnyPlayDL::Hook)
+  if defined?(Win32API) && Win32API.is_a?(Class)
+    class << Win32API
+      alias_method :__anyplay_new_kbd, :new
+      def new(lib, fn, *rest)
+        o = __anyplay_new_kbd(lib, fn, *rest)
+        return o unless lib.to_s =~ /\Auser32(\.dll)?\z/i && fn.to_s == "GetKeyboardState"
+        AnyPlayKeyboardState.new(o)
+      end
+    end
+  end
+rescue Exception
+end
+
 # WF-RGSS games (White-Flute) decrypt their data through the Windows DLL "wfcrypt.dll".
 # Win32API.new("wfcrypt", "encrypt"/"decrypt", ...) is answered by a built-in
 # Rijndael (CBC) implementation. Only these two exact lookups are touched;
