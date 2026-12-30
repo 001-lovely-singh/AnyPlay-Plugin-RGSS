@@ -1535,7 +1535,7 @@ void Bitmap::drawText(const IntRect &rect, const char *str, int align)
     if (str[0] == ' ' && str[1] == '\0')
         return;
     
-    TTF_Font *font = p->font->getSdlFont();
+    TTF_Font *font = p->font->getSdlFontFor(str);
     const Color &fontColor = p->font->getColor();
     const Color &outColor = p->font->getOutColor();
     
@@ -1788,10 +1788,10 @@ IntRect Bitmap::textSize(const char *str)
     GUARD_MEGA;
     GUARD_ANIMATED;
     
-    TTF_Font *font = p->font->getSdlFont();
-    
     std::string fixed = fixupString(str);
     str = fixed.c_str();
+    
+    TTF_Font *font = p->font->getSdlFontFor(str);
     
     int w, h;
     TTF_SizeUTF8(font, str, &w, &h);
