@@ -53,6 +53,10 @@ public:
 	bool fontPresent(std::string family) const;
 
 	static _TTF_Font *openBundled(int size);
+
+	/* AnyPlay: [font], or the bundled Japanese/Chinese font when [str] has
+	 * characters that [font] cannot draw (e.g. the brackets around names) */
+	_TTF_Font *fontForText(_TTF_Font *font, int size, const char *str);
     void setDefaultFontFamily(const std::string &family);
 
 private:
@@ -114,6 +118,7 @@ public:
 
 	/* internal */
 	_TTF_Font *getSdlFont();
+	_TTF_Font *getSdlFontFor(const char *str);
 
 private:
 	FontPrivate *p;
