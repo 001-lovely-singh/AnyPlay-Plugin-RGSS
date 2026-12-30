@@ -2961,9 +2961,10 @@ module AnyPlayTouch
 
     def map_free?
       return false unless scene_is_map?
-      return false if ($game_temp.message_window_showing rescue false)
+      # XP names are asked only if they exist: on VX / VX Ace they raised an error on every frame.
+      return false if (($game_temp.respond_to?(:message_window_showing) && $game_temp.message_window_showing) rescue false)
       return false if ($game_message.visible rescue false)
-      return false if ($game_system.map_interpreter.running? rescue false)
+      return false if (($game_system.respond_to?(:map_interpreter) && $game_system.map_interpreter.running?) rescue false)
       return false if ($game_map.interpreter.running? rescue false)
       true
     end
