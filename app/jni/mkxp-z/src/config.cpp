@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <vector>
+#include <dirent.h>
 
 #include "filesystem/filesystem.h"
 #include "util/exception.h"
@@ -129,6 +130,28 @@ json::value readConfFile(const char *path) {
 }
 
 #define CONF_FILE "mkxp.json"
+
+/* AnyPlay: RPG Maker games can use shared pictures and sounds (the "RTP") that a PC
+ * installs once. Game.ini names it: RTP=RPGVX / RPGVXAce, or RTP1..RTP3 for XP.
+ * AnyPlay keeps them in  <storage>/AnyPlay/RTP/<name>/  (for example
+ * AnyPlay/RTP/RPGVX/Graphics). The folder is mounted after the game, so the game's
+ * own files win. Without such a folder nothing changes. */
+static void anyplayAddRtp(std::vector<std::string> &rtps, const std::string &name) {
+    if (name.empty() || name == "." || name == ".." ||
+        name.find_first_of("/\\") != std::string::npos)
+        return;
+    const char *storage = getenv("EXTERNAL_STORAGE");
+    std::string dir = std::string(storage && *storage ? storage : "/storage/emulated/0") +
+                      "/AnyPlay/RTP/" + name;
+    DIR *d = opendir(dir.c_str());
+    if (!d) {
+        Debug() << "Game.ini asks for RTP" << name << "- no folder at" << dir;
+        return;
+    }
+    closedir(d);
+    Debug() << "Using RTP folder" << dir;
+    rtps.push_back(dir);
+}
 
 Config::Config() {}
 
@@ -379,6 +402,14 @@ void Config::readGameINI() {
             GUARD(game.scripts = ic.getStringProperty("Game", "Scripts"););
             
             strReplace(game.scripts, '\\', '/');
+            
+            // AnyPlay: shared RTP folders (see anyplayAddRtp)
+            static const char *const rtpKeys[] = {"RTP", "RTP1", "RTP2", "RTP3"};
+            for (const char *key : rtpKeys) {
+                std::string name;
+                GUARD(name = ic.getStringProperty("Game", key););
+                anyplayAddRtp(rtps, name);
+            }
             
             if (game.title.empty()) {
                 Debug() << iniFileName + ": Could not find Game.Title";
