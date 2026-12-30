@@ -1523,6 +1523,16 @@ Bignum = Integer unless defined?(Bignum)
 Object.const_set(:TRUE, true) unless Object.const_defined?(:TRUE)
 Object.const_set(:FALSE, false) unless Object.const_defined?(:FALSE)
 Object.const_set(:NIL, nil) unless Object.const_defined?(:NIL)
+# In the Ruby these games were made for (1.8 / 1.9 / 2.0), nil.to_s returned a new, editable string.
+# Ruby 3 returns one shared FROZEN string, so a script doing  text.to_s.clone.gsub!(...)  with a nil
+# text stops the game with "can't modify frozen String". Give the old behaviour back.
+if nil.to_s.frozen?
+  class NilClass
+    def to_s
+      String.new("", encoding: Encoding::US_ASCII)
+    end
+  end
+end
 # 1) Plane/Sprite/... #dispose no longer crashes for subclasses that skip `super` in initialize
 # 2) game screen is resized to the game's own size (fills the screen)
 # 3) touch: tap = walk there / talk to NPC / confirm
@@ -4753,7 +4763,7 @@ module AnyPlayFreeze
     end
     def state
       sc = ($scene.class rescue "?")
-      ib = (($game_temp ? $game_temp.in_battle : "-") rescue "?")
+      ib = (($game_temp && $game_temp.respond_to?(:in_battle) ? $game_temp.in_battle : "-") rescue "?")
       mp = (($game_map ? $game_map.map_id : "-") rescue "?")
       "scene=#{sc} in_battle=#{ib} map=#{mp} frame=#{(Graphics.frame_count rescue '?')} brightness=#{(Graphics.brightness rescue '?')}"
     end
