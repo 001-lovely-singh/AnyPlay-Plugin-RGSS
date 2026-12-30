@@ -56,6 +56,13 @@
 
 BUNDLED_FONT_DECL(liberation)
 
+/* AnyPlay: second font, only for characters the chosen font does not have.
+ * The built-in Liberation font has no Japanese / Chinese characters. */
+#ifndef MKXPZ_CJK_FONT
+#include "wqymicrohei.ttf.xxd"
+#define ANYPLAY_FALLBACK_FONT 1
+#endif
+
 #define BUNDLED_FONT_D(f) assets_## f ##_ttf
 #define BUNDLED_FONT_L(f) assets_## f ##_ttf_len
 
@@ -210,6 +217,82 @@ _TTF_Font *SharedFontState::getFont(std::string family,
 
 	p->pool.insert(key, font);
 
+	return font;
+}
+
+/* Next code point of a UTF-8 string; advances [s] */
+static unsigned int anyplayNextChar(const unsigned char *&s)
+{
+	unsigned int c = *s++;
+	int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+
+	if (more)
+		c &= 0x3F >> more;
+
+	while (more-- > 0 && (*s & 0xC0) == 0x80)
+		c = (c << 6) | (*s++ & 0x3F);
+
+	return c;
+}
+
+/* True only if [fallback] draws this text better: it has at least one character
+ * that [font] lacks, and lacks none that [font] has. Text that [font] can draw
+ * completely is never touched. */
+static bool anyplayNeedsFallback(TTF_Font *font, TTF_Font *fallback, const char *str)
+{
+	const unsigned char *s = reinterpret_cast<const unsigned char*>(str);
+	bool gain = false;
+
+	while (*s)
+	{
+		unsigned int c = anyplayNextChar(s);
+
+		if (c < 0xA0 || c > 0xFFFF)
+			continue;
+
+		bool inFont = TTF_GlyphIsProvided(font, static_cast<Uint16>(c)) != 0;
+		bool inFallback = TTF_GlyphIsProvided(fallback, static_cast<Uint16>(c)) != 0;
+
+		if (!inFont && inFallback)
+			gain = true;
+		else if (inFont && !inFallback)
+			return false;
+	}
+
+	return gain;
+}
+
+_TTF_Font *SharedFontState::fontForText(_TTF_Font *font, int size, const char *str)
+{
+#ifdef ANYPLAY_FALLBACK_FONT
+	/* Plain ASCII (the common case): nothing to check */
+	const unsigned char *s = reinterpret_cast<const unsigned char*>(str);
+	while (*s && *s < 0x80)
+		++s;
+
+	if (!*s)
+		return font;
+
+	FontKey key("\x01" "anyplay-cjk", size);
+	TTF_Font *fallback = p->pool.value(key);
+
+	if (!fallback)
+	{
+		SDL_RWops *ops = SDL_RWFromConstMem(assets_wqymicrohei_ttf, assets_wqymicrohei_ttf_len);
+		fallback = TTF_OpenFontRW(ops, 1, size * 0.90f);
+
+		if (!fallback)
+			return font;
+
+		p->pool.insert(key, fallback);
+	}
+
+	if (anyplayNeedsFallback(font, fallback, str))
+		return fallback;
+#else
+	(void) size;
+	(void) str;
+#endif
 	return font;
 }
 
@@ -491,4 +574,15 @@ _TTF_Font *Font::getSdlFont()
 	TTF_SetFontStyle(p->sdlFont, style);
 
 	return p->sdlFont;
+}
+
+_TTF_Font *Font::getSdlFontFor(const char *str)
+{
+	TTF_Font *font = getSdlFont();
+	TTF_Font *use = shState->fontState().fontForText(font, p->size, str);
+
+	if (use != font)
+		TTF_SetFontStyle(use, TTF_GetFontStyle(font));
+
+	return use;
 }
