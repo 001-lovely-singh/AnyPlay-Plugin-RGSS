@@ -152,7 +152,7 @@ struct SharedStatePrivate
 		}
 
 		for (size_t i = 0; i < config.rtps.size(); ++i)
-			fileSystem.addPath(config.rtps[i].c_str());
+			fileSystem.addPath(config.rtps[i].c_str(), fileSystem.zipMountPoint());
 
 		/* A zip game always needs the path cache: it is what makes names with the
 		 * wrong upper/lower case work inside a (case sensitive) zip. */
