@@ -1455,6 +1455,9 @@ begin
   if defined?(RUBY_DESCRIPTION_REAL)
     module AnyPlayProcCompat
       def self.wrap(recv, blk)
+        # mkxp runs each script with "self" = nil. On real RGSS it is the main object, so a
+        # method called from such a proc may set @variables (nil is frozen: FrozenError).
+        recv = TOPLEVEL_BINDING.receiver if nil.equal?(recv)
         recv.instance_eval do
           lambda do |*a|
             begin
