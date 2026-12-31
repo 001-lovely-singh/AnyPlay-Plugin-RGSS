@@ -106,6 +106,10 @@ struct SharedFontStatePrivate
 	 * and never closed until the termination of the program */
 	BoostHash<FontKey, TTF_Font*> pool;
     
+	/* AnyPlay: Maps: other names of a font (the names Windows uses),
+	 * To: physical font filename located in "Fonts/" */
+	BoostHash<std::string, std::string> aliases;
+
     /* Internal default font family that is used anytime an
      * empty/invalid family is requested */
     std::string defaultFamily;
@@ -140,6 +144,130 @@ SharedFontState::~SharedFontState()
 	delete p;
 }
 
+/* AnyPlay: FreeType reports one family name per font, but Windows (and so the game's
+ * scripts) often knows the same file by another one, e.g. "Rounded-X Mgen+ 1cp medium"
+ * for the family "Rounded-X Mgen+ 1cp", or a Japanese name. These helpers read all
+ * family / full names from the font's 'name' table. */
+static unsigned int anyplayBE(const unsigned char *b, int bytes)
+{
+	unsigned int v = 0;
+
+	for (int i = 0; i < bytes; ++i)
+		v = (v << 8) | b[i];
+
+	return v;
+}
+
+static bool anyplayReadAt(SDL_RWops *ops, unsigned int at, unsigned char *buf, unsigned int len)
+{
+	return SDL_RWseek(ops, at, RW_SEEK_SET) >= 0 && SDL_RWread(ops, buf, 1, len) == len;
+}
+
+static std::vector<std::string> anyplayFontNames(SDL_RWops *ops)
+{
+	std::vector<std::string> names;
+	unsigned char head[16];
+	unsigned int base = 0;
+
+	if (!anyplayReadAt(ops, 0, head, 16))
+		return names;
+
+	/* Font collection: use the first font */
+	if (anyplayBE(head, 4) == 0x74746366) /* 'ttcf' */
+	{
+		base = anyplayBE(head + 12, 4);
+
+		if (!anyplayReadAt(ops, base, head, 12))
+			return names;
+	}
+
+	unsigned int tables = anyplayBE(head + 4, 2);
+	unsigned int table = 0, length = 0;
+
+	for (unsigned int i = 0; i < tables && i < 128; ++i)
+	{
+		unsigned char entry[16];
+
+		if (!anyplayReadAt(ops, base + 12 + i * 16, entry, 16))
+			return names;
+
+		if (anyplayBE(entry, 4) == 0x6E616D65) /* 'name' */
+		{
+			table = anyplayBE(entry + 8, 4);
+			length = anyplayBE(entry + 12, 4);
+			break;
+		}
+	}
+
+	if (length < 6 || length > 1024 * 1024)
+		return names;
+
+	std::vector<unsigned char> data(length);
+
+	if (!anyplayReadAt(ops, table, &data[0], length))
+		return names;
+
+	unsigned int count = anyplayBE(&data[2], 2);
+	unsigned int strings = anyplayBE(&data[4], 2);
+
+	for (unsigned int i = 0; i < count && 6 + (i + 1) * 12 <= length; ++i)
+	{
+		const unsigned char *r = &data[6 + i * 12];
+		unsigned int platform = anyplayBE(r, 2);
+		unsigned int id = anyplayBE(r + 6, 2);
+		unsigned int len = anyplayBE(r + 8, 2);
+		unsigned int at = strings + anyplayBE(r + 10, 2);
+
+		/* 1 = family, 4 = full name; only Unicode (Windows) records */
+		if ((id != 1 && id != 4) || platform != 3 || at + len > length)
+			continue;
+
+		std::string name;
+
+		for (unsigned int k = 0; k + 1 < len; k += 2)
+		{
+			unsigned int c = anyplayBE(&data[at + k], 2);
+
+			if (c < 0x80)
+			{
+				name += static_cast<char>(c);
+			}
+			else if (c < 0x800)
+			{
+				name += static_cast<char>(0xC0 | (c >> 6));
+				name += static_cast<char>(0x80 | (c & 0x3F));
+			}
+			else
+			{
+				name += static_cast<char>(0xE0 | (c >> 12));
+				name += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+				name += static_cast<char>(0x80 | (c & 0x3F));
+			}
+		}
+
+		if (!name.empty())
+			names.push_back(name);
+	}
+
+	return names;
+}
+
+/* Point size that makes the font's whole line [size] pixels high, which is how
+ * Windows sizes RPG Maker text. Used only for fonts found by one of their other
+ * names; 0 if it cannot be measured. */
+static int anyplayWindowsSize(SDL_RWops *ops, int size)
+{
+	TTF_Font *probe = TTF_OpenFontRW(ops, 0, 100);
+	int height = probe ? TTF_FontHeight(probe) : 0;
+
+	if (probe)
+		TTF_CloseFont(probe);
+
+	SDL_RWseek(ops, 0, RW_SEEK_SET);
+
+	return height > 0 ? (size * 100 + height / 2) / height : 0;
+}
+
 void SharedFontState::initFontSetCB(SDL_RWops &ops,
                                     const std::string &filename)
 {
@@ -152,6 +280,12 @@ void SharedFontState::initFontSetCB(SDL_RWops &ops,
 	std::string style = TTF_FontFaceStyleName(font);
 
 	TTF_CloseFont(font);
+
+	const std::vector<std::string> names = anyplayFontNames(&ops);
+
+	for (size_t i = 0; i < names.size(); ++i)
+		if (names[i] != family && (style == "Regular" || !p->aliases.contains(names[i])))
+			p->aliases[names[i]] = filename;
 
 	FontSet &set = p->sets[family];
 
@@ -175,10 +309,16 @@ _TTF_Font *SharedFontState::getFont(std::string family,
 	/* Find out if the font asset exists */
 	const FontSet &req = p->sets[family];
 
+	std::string alias;
+
 	if (req.regular.empty() && req.other.empty())
 	{
-		/* Doesn't exist; use built-in font */
-		family = "";
+		if (p->aliases.contains(family))
+			/* Known by another of its names */
+			alias = p->aliases[family];
+		else
+			/* Doesn't exist; use built-in font */
+			family = "";
 	}
 
 	FontKey key(family, size);
@@ -200,7 +340,8 @@ _TTF_Font *SharedFontState::getFont(std::string family,
 	{
 		/* Use 'other' path as alternative in case
 		 * we have no 'regular' styled font asset */
-		const char *path = !req.regular.empty()
+		const char *path = !alias.empty() ? alias.c_str()
+		                 : !req.regular.empty()
 		                 ? req.regular.c_str() : req.other.c_str();
 
 		ops = SDL_AllocRW();
@@ -210,7 +351,12 @@ _TTF_Font *SharedFontState::getFont(std::string family,
 	// FIXME 0.9 is guesswork at this point
 //	float gamma = (96.0/45.0)*(5.0/14.0)*(size-5);
 //	font = TTF_OpenFontRW(ops, 1, gamma /** .90*/);
-	font = TTF_OpenFontRW(ops, 1, size* 0.90f);
+	int points = alias.empty() ? 0 : anyplayWindowsSize(ops, size);
+
+	if (points <= 0)
+		points = size * 0.90f;
+
+	font = TTF_OpenFontRW(ops, 1, points);
 
 	if (!font)
 		throw Exception(Exception::SDLError, "%s", SDL_GetError());
@@ -304,7 +450,7 @@ bool SharedFontState::fontPresent(std::string family) const
 
 	const FontSet &set = p->sets[family];
 
-	return !(set.regular.empty() && set.other.empty());
+	return !(set.regular.empty() && set.other.empty()) || p->aliases.contains(family);
 }
 
 _TTF_Font *SharedFontState::openBundled(int size)
