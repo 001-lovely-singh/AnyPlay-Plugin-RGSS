@@ -29,6 +29,8 @@
 #include "config.h"
 
 #include <string>
+#include <map>
+#include <vector>
 #include <utility>
 
 #ifdef MKXPZ_BUILD_XCODE
@@ -105,6 +107,10 @@ struct SharedFontStatePrivate
 	/* Pool of already opened fonts; once opened, they are reused
 	 * and never closed until the termination of the program */
 	BoostHash<FontKey, TTF_Font*> pool;
+
+	/* AnyPlay zip mode: unpacked font files; the open fonts read from these,
+	 * so they live as long as the pool */
+	std::map<std::string, std::vector<char> > zipFonts;
     
 	/* AnyPlay: Maps: other names of a font (the names Windows uses),
 	 * To: physical font filename located in "Fonts/" */
@@ -295,6 +301,39 @@ void SharedFontState::initFontSetCB(SDL_RWops &ops,
 		set.other = filename;
 }
 
+/* The whole file as bytes; throws like openReadRaw when it cannot be read */
+static void anyplayReadWhole(const char *path, std::vector<char> &data)
+{
+	SDL_RWops *src = SDL_AllocRW();
+	shState->fileSystem().openReadRaw(*src, path, true);
+
+	Sint64 size = SDL_RWsize(src);
+	size_t done = 0;
+
+	if (size > 0)
+	{
+		data.resize(size);
+
+		while (done < data.size())
+		{
+			size_t got = SDL_RWread(src, &data[done], 1, data.size() - done);
+
+			if (got == 0)
+				break;
+
+			done += got;
+		}
+	}
+
+	SDL_RWclose(src);
+
+	if (done == 0 || done != data.size())
+	{
+		data.clear();
+		throw Exception(Exception::SDLError, "Could not read font %s", path);
+	}
+}
+
 _TTF_Font *SharedFontState::getFont(std::string family,
                                     int size)
 {
@@ -344,8 +383,24 @@ _TTF_Font *SharedFontState::getFont(std::string family,
 		                 : !req.regular.empty()
 		                 ? req.regular.c_str() : req.other.c_str();
 
-		ops = SDL_AllocRW();
-		shState->fileSystem().openReadRaw(*ops, path, true);
+		if (shState->fileSystem().zipMode())
+		{
+			/* AnyPlay: FreeType jumps around in the font file for every new
+			 * character. Inside a zip each jump backwards means unpacking the
+			 * file again from its start, so text takes seconds. Unpack it once
+			 * and keep it in memory (shared by all sizes of this font). */
+			std::vector<char> &data = p->zipFonts[path];
+
+			if (data.empty())
+				anyplayReadWhole(path, data);
+
+			ops = SDL_RWFromConstMem(&data[0], data.size());
+		}
+		else
+		{
+			ops = SDL_AllocRW();
+			shState->fileSystem().openReadRaw(*ops, path, true);
+		}
 	}
 
 	// FIXME 0.9 is guesswork at this point
