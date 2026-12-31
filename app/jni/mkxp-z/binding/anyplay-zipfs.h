@@ -235,10 +235,23 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       return nil if REAL_EXIST.call(p)
       System.zip_stat(r) == 1 ? r : nil
     end
+    # Script-folder games (LonaRPG): .json / .txt read as text lose the CR of CR LF,
+    # as on Windows. Folder games get this from AnyPlayTextCR, which cannot reach
+    # files that are read out of the zip.
+    def self.text_crlf!(data, r, mode)
+      return data unless r =~ /\.(?:json|txt)\z/i
+      return data unless mode.nil? || (mode.is_a?(String) && mode =~ /\Art?(?::|\z)/)
+      @script_game = System.zip_stat("Data/Scripts/102_ScriptImport.rb") == 1 if @script_game.nil?
+      return data unless @script_game
+      cr = "\r\n".dup.force_encoding(data.encoding)
+      data.force_encoding(Encoding::BINARY).gsub!(cr.b, "\n".b)
+      data.force_encoding(cr.encoding)
+    end
     def self.io_for(r, mode, path = nil)
       data = System.zip_read(r) or return nil
       data = data.dup
       data.force_encoding(mode.to_s.include?("b") ? Encoding::BINARY : Encoding::UTF_8)
+      data = text_crlf!(data, r, mode)
       io = ZipIO.new(data)
       io.zip_path = (path.is_a?(String) ? path : r)
       io
@@ -253,6 +266,11 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       return nil if r.nil?
       System.zip_children(r)
     end
+    # A zip hands out names in the order they were packed, a Windows folder by name.
+    # Games that load every script of a folder (LonaRPG) depend on that order.
+    def self.by_name(names)
+      names.sort_by { |n| [n.b.upcase, n.b] }
+    end
     # Dir.glob over the zip (names compared case-insensitively, like Windows)
     MAGIC = /[*?\[{]/
     def self.walk(base, segs, flags, out, depth = 0)
@@ -261,12 +279,12 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       rest = segs[1..-1]
       if seg == "**"
         walk(base, rest, flags, out, depth + 1) unless rest.empty?
-        (children(base) || []).each do |n|
+        (children(base) || []).sort.each do |n|
           path = base.empty? ? n : "#{base}/#{n}"
           walk(path, segs, flags, out, depth + 1) if System.zip_stat(path) == 2
         end
       elsif seg !~ MAGIC
-        (children(base) || []).each do |n|
+        (children(base) || []).sort.each do |n|
           next unless n.casecmp(seg) == 0
           path = base.empty? ? n : "#{base}/#{n}"
           if rest.empty?
@@ -276,7 +294,7 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
           end
         end
       else
-        (children(base) || []).each do |n|
+        (children(base) || []).sort.each do |n|
           next unless File.fnmatch(seg, n, File::FNM_EXTGLOB | File::FNM_CASEFOLD | (flags & File::FNM_DOTMATCH))
           path = base.empty? ? n : "#{base}/#{n}"
           if rest.empty?
@@ -436,6 +454,9 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
           if data
             data = data.dup
             data.force_encoding(meth == :binread ? Encoding::BINARY : Encoding::UTF_8)
+            plain = meth != :binread && (kw.keys & [:mode, :binmode, :universal_newline, :newline, :flags]) - [:universal_newline] == []
+            # read(path, length, offset) asks for raw bytes: leave those alone
+            data = AnyPlayZipFS.text_crlf!(data, r, nil) if plain && !(meth == :read && a.size > 1)
             case meth
             when :read, :binread
               len = a[1]
@@ -489,7 +510,7 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       real = (real_children.call(dir, *rest) rescue nil)
       zip = AnyPlayZipFS.children(dir)
       raise Errno::ENOENT, dir.to_s if real.nil? && zip.nil?
-      ((real || []) + (zip || [])).uniq
+      AnyPlayZipFS.by_name(((real || []) + (zip || [])).uniq)
     end
     define_method(:entries) { |dir, *rest| [".", ".."] + children(dir) }
     define_method(:each_child) do |dir, *rest, &b|
@@ -510,8 +531,11 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       pats = pattern.is_a?(Array) ? pattern : [pattern]
       res = []
       pats.each do |pt|
-        res.concat(kw.empty? ? real_glob.call(pt, flags) : real_glob.call(pt, flags, **kw))
-        res.concat(AnyPlayZipFS.glob(pt, flags)) unless kw[:base]
+        disk = kw.empty? ? real_glob.call(pt, flags) : real_glob.call(pt, flags, **kw)
+        zipped = kw[:base] ? [] : AnyPlayZipFS.glob(pt, flags)
+        found = disk | zipped
+        found.sort! unless disk.empty? || zipped.empty?
+        res.concat(found)
       end
       res.uniq!
       return res unless b
