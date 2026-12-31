@@ -181,6 +181,31 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
       end
       nil
     end
+    # Creates a folder (and its parents) on the real disk, i.e. in the save folder.
+    # Written by hand on purpose: the plugin ships no Ruby standard library, so
+    # "require 'fileutils'" raises LoadError on the phone.
+    REAL_MKDIR = Dir.method(:mkdir)
+    def self.make_dirs(dir)
+      cur = dir.start_with?("/") ? "/" : nil
+      dir.split("/").each do |part|
+        next if part.empty?
+        cur = cur ? File.join(cur, part) : part
+        begin
+          REAL_MKDIR.call(cur) unless REAL_EXIST.call(cur)
+        rescue Errno::EEXIST
+        end
+      end
+    end
+    # A write failed with ENOENT: if the parent folder of the path exists only inside
+    # the zip, create it on the real disk and return true (the caller tries again).
+    def self.make_parent_of(path)
+      path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
+      return false unless path.is_a?(String)
+      dir = File.dirname(path.tr("\\", "/"))
+      return false if dir == "." || stat(dir) != 2
+      make_dirs(dir)
+      true
+    end
     # game-relative clean path, or nil when the path is not a plain relative game path
     def self.rel(p)
       p = p.to_path if !p.is_a?(String) && p.respond_to?(:to_path)
@@ -318,10 +343,7 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
         begin
           return kw.empty? ? real_open.call(*a, &blk) : real_open.call(*a, **kw, &blk)
         rescue Errno::ENOENT
-          dir = File.dirname(path.to_s)
-          raise if dir == "." || AnyPlayZipFS.stat(dir) != 2
-          require 'fileutils'
-          FileUtils.mkdir_p(dir)
+          raise unless AnyPlayZipFS.make_parent_of(path)
           return kw.empty? ? real_open.call(*a, &blk) : real_open.call(*a, **kw, &blk)
         end
       end
@@ -433,7 +455,31 @@ if defined?(System) && System.respond_to?(:zip_mode?) && System.zip_mode?
     end
   end
 
+  # File.write / File.binwrite / Dir.mkdir inside a folder that exists only in the zip
+  class << IO
+    [:write, :binwrite].each do |meth|
+      real = IO.method(meth)
+      define_method(meth) do |*a, **kw, &b|
+        begin
+          kw.empty? ? real.call(*a, &b) : real.call(*a, **kw, &b)
+        rescue Errno::ENOENT
+          raise unless AnyPlayZipFS.make_parent_of(a[0])
+          kw.empty? ? real.call(*a, &b) : real.call(*a, **kw, &b)
+        end
+      end
+    end
+  end
+
   class << Dir
+    define_method(:mkdir) do |path, *rest|
+      begin
+        AnyPlayZipFS::REAL_MKDIR.call(path, *rest)
+      rescue Errno::ENOENT
+        raise unless AnyPlayZipFS.make_parent_of(path)
+        AnyPlayZipFS::REAL_MKDIR.call(path, *rest)
+      end
+    end
+
     real_exist = Dir.method(:exist?)
     define_method(:exist?) { |path| real_exist.call(path) || AnyPlayZipFS.stat(path) == 2 }
     alias_method :exists?, :exist?
